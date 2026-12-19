@@ -59,6 +59,9 @@ Tabella in sola aggiunta: per cambiare una decisione si aggiunge una riga che la
 | 28 | Autenticazione dell'API (discrezione) | In fase 1 basta l'ascolto solo locale, il controllo di Host, Origin e Sec-Fetch-Site; prima della fase 3 serve un token condiviso con l'app o un socket Unix in una cartella privata | In dry run un abuso tocca solo i dati ombra; in fase 3 comanderebbe un relè | - |
 | 29 | Versione di Go | 1.27.5 e `make vuln` con govulncheck | La 1.27.4 ha 4 vulnerabilità raggiungibili nella libreria standard | - |
 | 30 | Licenza | MIT, come termometri | Repo pubblico; dipendenze tutte permissive | Max preferisce un'altra licenza |
+| 31 | Prelievi nelle lacune (discrezione) | Una lacuna chiusa da uno stacco diventa un solo prelievo, pari all'energia misurata meno le dispersioni, messo all'inizio della lacuna (caso peggiore per il serbatoio ombra); qualsiasi lacuna nel periodo simulato rende il confronto approssimato. Sostituisce la 24 per le lacune chiuse | Il totale prelevato è noto, solo i tempi no: scartarlo gonfiava il risparmio | Le docce fredde stimate nelle lacune lunghe risultano troppe |
+| 32 | Decisione su dati vecchi (discrezione) | Se l'ultima lettura della presa è più vecchia di 3 intervalli di lettura, il serbatoio ombra viene raffreddato fino ad adesso, la decisione è segnata come vecchia e non viene salvata | Una decisione su uno stato vecchio non va confusa con una nuova; in fase 3 comanderebbe la presa | - |
+| 33 | Termine di paragone del risparmio (discrezione) | Il risparmio si misura contro lo scaldabagno sempre acceso simulato con lo stesso modello e gli stessi prelievi; il consumo vero resta come controllo e la differenza è l'errore del modello | Con le dispersioni vere diverse da quelle del modello (54-73 W contro 60), la differenza finiva contata come risparmio | - |
 
 ## Architettura (fase 1)
 
@@ -121,7 +124,7 @@ Finché lo scaldabagno resta sempre acceso, tutti i prelievi si vedono: ogni cic
 finisce con lo stacco restituisce i prelievi più le dispersioni dall'ultimo stacco.
 
 - Prelievo stimato di un ciclo = energia del ciclo − dispersioni del modello dall'ultimo stacco (mai negativo), collocato 2 minuti prima dell'inizio del ciclo.
-- Il serbatoio ombra parte pieno all'inizio del periodo e avanza a passi di 1 minuto: dispersioni, prelievi stimati, e la resistenza ombra accesa o spenta secondo la politica.
+- Il serbatoio ombra parte pieno al primo stacco del termostato e avanza a passi di 1 minuto: dispersioni, prelievi stimati, e la resistenza ombra accesa o spenta secondo la politica.
 - Una **doccia fredda** è un prelievo che trova nel serbatoio ombra meno energia utile di quella prelevata.
 - Il rapporto dice: energia vera e ombra, euro, risparmio, docce fredde (con orario), minuti fuori dalle fasce con meno docce del necessario.
 - `acquacalda replay --from --to` calcola il rapporto su un periodo; `acquacalda run` lo ricalcola ogni 5 minuti e lo espone nell'API con la decisione di adesso.
@@ -150,11 +153,12 @@ finisce con lo stacco restituisce i prelievi più le dispersioni dall'ultimo sta
 - [x] 8. (19/12: solo esempio, non installato) Agente launchd di esempio in `packaging/`. Installazione solo dopo il via di Max.
 - [x] 9. (19/12: 1 critico, 18 importanti, 21 minori; corretti tutti tranne 3 minori rimandati in tech-debt) Primo giro di revisione: correggere i problemi critici e importanti (dipendenze, privacy, lacune nel risparmio, decisione su dati vecchi, documentazione).
 - [x] 10. (19/12: ramo ridotto a un solo commit, controllo su `git log -p` pulito) Prima del primo push: riscrivere la storia del ramo (unire i commit) perché il primo commit contiene un valore della configurazione vera in un test. Controllo: `git log -p` non deve contenere orari dei timer veri né la tabella con date e orari delle misure.
+- [x] 9b. (19/12: secondo giro, 0 critici, 6 importanti, 14 minori, tutti corretti) Revisione delle parti non coperte e dei riferimenti rimasti indietro; risparmio misurato contro lo scaldabagno sempre acceso simulato: 1,13 kWh su 47,6 ore (13,7%), errore del modello sui dati veri -0,4%.
 - [ ] 11. Pubblicazione su GitHub e pull request: solo dopo il via di Max (repo pubblico).
 - [ ] 12. Rifare il secondo parere indipendente quando Docker funziona.
 - [ ] 13. Installare l'agente launchd in dry run: solo dopo il via di Max.
 
-Prossima azione: secondo giro di revisione (test delle parti non coperte nel primo giro, controllo dei riferimenti rimasti indietro), poi punteggio di qualità e domande a Max sui punti 11 e 13.
+Prossima azione: chiedere a Max (punti 11 e 13: pubblicazione e installazione in dry run; eventuale terzo giro di revisione con un limite di agenti più alto), poi la fase 2 (app SwiftUI) con un piano a parte.
 
 ## Verifica
 
@@ -185,6 +189,8 @@ Prossima azione: secondo giro di revisione (test delle parti non coperte nel pri
 - 2026-12-19: un test usava per caso un orario uguale a uno dei timer veri: sostituito con un orario inventato. Resta nel primo commit locale (non pubblicato): vedi punto 10 del lavoro.
 - 2026-12-19: il primo `replay` dava un risparmio del 49,5%: confrontava il serbatoio ombra finito a circa 57 °C con quello vero finito pieno, contando come risparmio circa 3 kWh di calore solo prelevato dalla riserva. Il confronto va fatto a parità di serbatoio finale.
 - 2026-12-19: in `~/go/bin` c'è un golangci-lint compilato con Go 1.26 che, se viene prima nel PATH, rifiuta il modulo a Go 1.27.5; quello di Homebrew funziona. `make vuln` trova govulncheck anche fuori dal PATH.
+- 2026-12-19: il secondo giro di revisione ha mostrato che i dati sintetici dei test usano lo stesso modello del servizio, quindi il risparmio non era mai stato provato con dispersioni diverse da quelle del modello: con 73 W veri contro 60 del modello il risparmio di una giornata di vacanza triplicava. Da qui la decisione 33.
+- 2026-12-19: il limite di 12 agenti della fase 1 è stato raggiunto con il secondo giro di revisione; le correzioni del secondo giro le fa l'agente di integrazione già attivo. Un terzo giro di revisione indipendente richiede di alzare il limite (chiedere a Max).
 
 ## Outcomes & Retrospective
 

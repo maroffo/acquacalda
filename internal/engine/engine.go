@@ -87,16 +87,19 @@ type Result struct {
 	// Approximate is true when a gap overlaps the shadow period: the draws in it are an aggregate
 	// estimate, or unknown at the end of the data, so the savings are approximate.
 	Approximate bool   `json:"approximate"`
-	Real        Energy `json:"real"` // metered energy over [Start, End)
+	Real        Energy `json:"real"` // metered energy over [Start, End), the check on the model
 	// RealEndC is the estimated real tank temperature at End: the cutoff at the end of the last
 	// cutoff-ended cycle, cooled by the model's losses since then. EndStateApproximate is true
 	// when the draws after that cutoff are unknown (a gap reaches End): RealEndC, and the
-	// savings that use it, are then approximate.
-	RealEndC            float64   `json:"real_end_c"`
-	EndStateApproximate bool      `json:"end_state_approximate"`
-	Shadows             []Shadow  `json:"shadows"`
-	Timeline            []Point   `json:"timeline"` // of the primary shadow
-	Decision            *Decision `json:"decision"`
+	// model error that uses it, are then approximate.
+	RealEndC            float64 `json:"real_end_c"`
+	EndStateApproximate bool    `json:"end_state_approximate"`
+	// Baseline is what the savings are measured against: the water heater left always on,
+	// simulated with the same model and the same draws as the shadows.
+	Baseline Baseline  `json:"baseline"`
+	Shadows  []Shadow  `json:"shadows"`
+	Timeline []Point   `json:"timeline"` // of the primary shadow
+	Decision *Decision `json:"decision"`
 }
 
 // Cycle is a heating cycle with its cost and the draw inferred from it (zero when none).
@@ -133,10 +136,24 @@ type Energy struct {
 	EUR float64 `json:"eur"`
 }
 
+// Baseline is the always-on water heater simulated with the same model and the same inferred
+// draws, from the same full tank. Comparing the shadows with it, rather than with the metered
+// energy, keeps the model's own error out of the savings. ModelErrorKWh shows that error: the
+// metered energy minus the baseline's, both brought to the baseline's end temperature;
+// ModelErrorPercent is its share of the baseline energy (nil when the baseline used none).
+type Baseline struct {
+	KWh               float64  `json:"kwh"`
+	EUR               float64  `json:"eur"`
+	FinalC            float64  `json:"final_c"`
+	ModelErrorKWh     float64  `json:"model_error_kwh"`
+	ModelErrorPercent *float64 `json:"model_error_percent"`
+}
+
 // Shadow is one shadow run with a given usable fraction. KWh is the heat the shadow heater put
-// in. Both tanks start full, but they end at different temperatures: AdjustedKWh adds the heat
-// that brings the shadow tank from FinalC to the real end temperature (it subtracts when the
-// shadow ends warmer), so that Saved, real minus adjusted, compares equal end states.
+// in. The shadow and the always-on baseline start full but end at different temperatures:
+// AdjustedKWh adds the heat that brings the shadow tank from FinalC to the baseline's end
+// temperature (it subtracts when the shadow ends warmer). Saved is the baseline energy minus
+// AdjustedKWh: the saving relative to the always-on water heater simulated with the same model.
 type Shadow struct {
 	UsableFraction  float64      `json:"usable_fraction"`
 	Primary         bool         `json:"primary"` // the configured fraction, which drives the decision
@@ -278,7 +295,8 @@ func analyze(ctx context.Context, st Store, cfg config.Config, from, to time.Tim
 // gapDraws estimates the heat drawn in each gap that a cutoff closes: the tank is full at both
 // ends, so it is the metered energy of the cycles in the gap minus the losses over its span.
 // The timing inside the gap is unknown: the result is one draw at the gap start, the worst case
-// for the shadow tank. A gap that no cutoff closes has no known total and gives no draw.
+// for the shadow tank. A gap that no cutoff closes has no known total and gives no draw. The
+// draws carry Cycle -1: they come from all the cycles in the gap, not from one.
 func gapDraws(cs []cycles.Cycle, gaps []schedule.Interval, lossW float64) []cycles.Draw {
 	var out []cycles.Draw
 	for _, g := range gaps {
@@ -458,7 +476,19 @@ func Evaluate(ctx context.Context, d Deps, from, to, now time.Time, etas []float
 	}
 	res.RealEndC = cool(base.Tank, cfg.Tank.CutoffC, lastCutoff, end)
 	res.EndStateApproximate = a.trailing
-	cmp := comparison{realKWh: realKWh, realEndC: res.RealEndC, capacityWhPerK: base.Tank.CapacityWhPerK(), tariff: tariff}
+
+	alwaysOn := shadow.Simulate(base, shadow.Inputs{
+		Start: start, End: end, Step: SimulationStep, InitialC: cfg.Tank.CutoffC,
+		Draws: shadowDraws, Inlet: inlet, Schedule: sched, Manual: manual, AlwaysOn: true,
+	})
+	capacity := base.Tank.CapacityWhPerK()
+	baselineKWh := alwaysOn.EnergyWh / 1000
+	modelError := realKWh + capacity*(alwaysOn.FinalC-res.RealEndC)/1000 - baselineKWh
+	res.Baseline = Baseline{
+		KWh: baselineKWh, EUR: baselineKWh * tariff, FinalC: alwaysOn.FinalC,
+		ModelErrorKWh: modelError, ModelErrorPercent: finite(100 * modelError / baselineKWh),
+	}
+	cmp := comparison{baselineKWh: baselineKWh, baselineEndC: alwaysOn.FinalC, capacityWhPerK: capacity, tariff: tariff}
 	for _, eta := range fracs {
 		p := base
 		p.Tank.UsableFraction = eta
@@ -566,14 +596,15 @@ func decide(p policy.Params, rep shadow.Report, now, end time.Time, stale bool, 
 	}
 }
 
-// comparison holds what every shadow run is compared with: the real energy and end state.
+// comparison holds what every shadow run is compared with: the always-on baseline's energy and
+// end temperature.
 type comparison struct {
-	realKWh, realEndC, capacityWhPerK, tariff float64
+	baselineKWh, baselineEndC, capacityWhPerK, tariff float64
 }
 
 func (c comparison) shadowView(rep shadow.Report, eta float64, primary bool) Shadow {
 	kwh := rep.EnergyWh / 1000
-	adjusted := kwh + c.capacityWhPerK*(c.realEndC-rep.FinalC)/1000
+	adjusted := kwh + c.capacityWhPerK*(c.baselineEndC-rep.FinalC)/1000
 	cold := make([]ColdShower, len(rep.ColdShowers))
 	for i, cs := range rep.ColdShowers {
 		cold[i] = ColdShower{At: cs.At, DrawKWh: cs.DrawWh / 1000, AvailableKWh: cs.AvailableWh / 1000}
@@ -585,8 +616,8 @@ func (c comparison) shadowView(rep shadow.Report, eta float64, primary bool) Sha
 		EUR:             kwh * c.tariff,
 		AdjustedKWh:     adjusted,
 		AdjustedEUR:     adjusted * c.tariff,
-		SavedKWh:        c.realKWh - adjusted,
-		SavedEUR:        (c.realKWh - adjusted) * c.tariff,
+		SavedKWh:        c.baselineKWh - adjusted,
+		SavedEUR:        (c.baselineKWh - adjusted) * c.tariff,
 		HeaterOnMinutes: rep.HeaterOn.Minutes(),
 		DrawKWh:         rep.DrawWh / 1000,
 		ColdShowers:     cold,

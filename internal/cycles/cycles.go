@@ -34,6 +34,7 @@ type Cycle struct {
 
 // Draw is an inferred water draw: heat taken from the tank. Cycle is the index, in the slice
 // given to InferDraws, of the cycle the draw was inferred from; it means nothing elsewhere.
+// A draw that no single cycle gives, such as the aggregate draw of a gap, carries -1.
 type Draw struct {
 	At       time.Time
 	EnergyWh float64

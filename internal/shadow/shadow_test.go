@@ -5,6 +5,7 @@ package shadow
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 	_ "time/tzdata" // the tests need Europe/Rome on any machine
@@ -386,5 +387,143 @@ func BenchmarkSimulateWeek(b *testing.B) {
 	p, in := testParams(loc), weekInputs(loc)
 	for b.Loop() {
 		Simulate(p, in)
+	}
+}
+
+// TestLastStepIsClippedToEnd (review R6): a run of 90 seconds with one-minute steps heats for 90
+// seconds, not for two full minutes.
+func TestLastStepIsClippedToEnd(t *testing.T) {
+	loc := rome(t)
+	p := testParams(loc)
+	p.Tank.LossWAtCutoff = 0
+	start := time.Date(2026, 12, 22, 0, 0, 0, 0, loc)
+	end := start.Add(90 * time.Second)
+	r := Simulate(p, Inputs{
+		Start: start, End: end, Step: time.Minute, InitialC: 40, Inlet: constInlet(15),
+		Schedule: vacation(start, end),
+		Manual:   []schedule.Interval{{Start: start, End: end}},
+	})
+	// 1240 W for 90 s = 31 Wh.
+	if math.Abs(r.EnergyWh-31.0) > 1e-9 || r.HeaterOn != 90*time.Second {
+		t.Errorf("EnergyWh %.4f, HeaterOn %v; want 31 Wh and 90 s", r.EnergyWh, r.HeaterOn)
+	}
+	if want := 40 + 31.0/p.Tank.CapacityWhPerK(); math.Abs(r.FinalC-want) > 1e-9 {
+		t.Errorf("FinalC %.6f, want %.6f", r.FinalC, want)
+	}
+}
+
+// TestAlwaysOn: the baseline of the savings, the water heater left on as during the dry run.
+// The heater is commanded on at every step whatever the schedule says (here a vacation, which
+// alone would keep it off); the thermostat still caps the tank at the cutoff.
+func TestAlwaysOn(t *testing.T) {
+	loc := rome(t)
+	p := testParams(loc)
+	p.Tank.LossWAtCutoff = 0
+	start := time.Date(2026, 12, 22, 0, 0, 0, 0, loc)
+	end := start.Add(12 * time.Hour)
+	r := Simulate(p, Inputs{
+		Start: start, End: end, Step: time.Minute, InitialC: 90, Inlet: constInlet(15),
+		Draws:    []cycles.Draw{{At: start.Add(3 * time.Hour), EnergyWh: 2000}},
+		Schedule: vacation(start, end),
+		AlwaysOn: true,
+	})
+	// Lossless: the heater puts back exactly the drawn heat and the tank ends full.
+	if math.Abs(r.EnergyWh-2000) > 1e-6 || math.Abs(r.FinalC-90) > 1e-9 || !r.FinalOn {
+		t.Errorf("EnergyWh %.4f, FinalC %.4f, FinalOn %v; want 2000 Wh, 90 °C, on", r.EnergyWh, r.FinalC, r.FinalOn)
+	}
+	for _, pt := range r.Timeline {
+		if !pt.On {
+			t.Fatalf("point %+v is off, want always on", pt)
+		}
+	}
+}
+
+// TestHysteresisBand (review R1): from a cold tank the shadow heats past the required
+// temperature up to the hysteresis band, because it feeds its last command back to the policy.
+func TestHysteresisBand(t *testing.T) {
+	loc := rome(t)
+	p := testParams(loc)
+	p.Tank.LossWAtCutoff = 0
+	p.Horizon = 0 // the requirement is the need of now: two showers, constant on a Saturday morning
+	start := time.Date(2026, 12, 26, 10, 0, 0, 0, loc)
+	r := Simulate(p, Inputs{Start: start, End: start.Add(3 * time.Hour), Step: time.Minute, InitialC: 30, Inlet: constInlet(15)})
+	required := p.Tank.TempFor(2, 15)
+	// One minute of heating adds about 0.22 K: the heater stops within one step past the band.
+	if lo, hi := required+p.HysteresisK, required+p.HysteresisK+0.25; r.FinalC < lo || r.FinalC > hi {
+		t.Errorf("FinalC %.3f, want in [%.3f, %.3f] (required %.3f plus the %.0f K band)", r.FinalC, lo, hi, required, p.HysteresisK)
+	}
+}
+
+// TestNoDeficitAtExactlyTheNeed (review R8): a tank holding exactly the required showers is no
+// deficit.
+func TestNoDeficitAtExactlyTheNeed(t *testing.T) {
+	loc := rome(t)
+	p := testParams(loc)
+	p.Tank.LossWAtCutoff = 0
+	p.Horizon = 0
+	initial := p.Tank.TempFor(2, 15)
+	if p.Tank.Showers(initial, 15) != 2 {
+		t.Fatalf("setup: %.17g holds %.17g showers, want exactly 2", initial, p.Tank.Showers(initial, 15))
+	}
+	start := time.Date(2026, 12, 26, 10, 0, 0, 0, loc) // Saturday morning: two showers needed
+	r := Simulate(p, Inputs{Start: start, End: start.Add(time.Hour), Step: time.Minute, InitialC: initial, Inlet: constInlet(15)})
+	if r.DeficitMinutes != 0 || r.EnergyWh != 0 || r.FinalC != initial {
+		t.Errorf("DeficitMinutes %d, EnergyWh %.3f, FinalC %.17g; want 0, 0 and the initial %.17g", r.DeficitMinutes, r.EnergyWh, r.FinalC, initial)
+	}
+	// One minute short of the need counts: the same run 0.01 K colder heats and has a deficit.
+	r = Simulate(p, Inputs{Start: start, End: start.Add(time.Hour), Step: time.Minute, InitialC: initial - 0.01, Inlet: constInlet(15)})
+	if r.DeficitMinutes != 1 {
+		t.Errorf("DeficitMinutes %d, want 1 (one step below the need, then heated)", r.DeficitMinutes)
+	}
+}
+
+// TestCutoffStepAndExactDraw pins two edges of a step: the cutoff is recorded at the end of the
+// step in which the thermostat stopped the heater, and a draw equal to the usable heat is not a
+// cold shower.
+func TestCutoffStepAndExactDraw(t *testing.T) {
+	loc := rome(t)
+	p := testParams(loc)
+	p.Tank.LossWAtCutoff = 0
+	start := time.Date(2026, 12, 22, 0, 0, 0, 0, loc)
+
+	// 88 to 90 °C takes 2 K * 93.04 Wh/K = 186.08 Wh; 1240 W gives 20.67 Wh a minute, so the
+	// thermostat stops the heater during the tenth minute, the last one of the run (a heater
+	// still commanded on a full tank would be cut again at every later step).
+	r := Simulate(p, Inputs{
+		Start: start, End: start.Add(10 * time.Minute), Step: time.Minute, InitialC: 88, Inlet: constInlet(15),
+		Schedule: vacation(start, start.Add(time.Hour)),
+		Manual:   []schedule.Interval{{Start: start, End: start.Add(10 * time.Minute)}},
+	})
+	if r.FinalC != 90 {
+		t.Fatalf("FinalC %v, want the tank full at the end of the tenth minute", r.FinalC)
+	}
+	if !r.LastCutoff.Equal(start.Add(10 * time.Minute)) {
+		t.Errorf("LastCutoff %v, want the end of the tenth minute %v", r.LastCutoff, start.Add(10*time.Minute))
+	}
+
+	// A lossless tank left off keeps its temperature: the draw at the start finds exactly it.
+	avail := p.Tank.UsableWh(70, 15)
+	r = Simulate(p, Inputs{
+		Start: start, End: start.Add(10 * time.Minute), Step: time.Minute, InitialC: 70, Inlet: constInlet(15),
+		Draws:    []cycles.Draw{{At: start, EnergyWh: avail}},
+		Schedule: vacation(start, start.Add(time.Hour)),
+	})
+	if len(r.ColdShowers) != 0 {
+		t.Errorf("cold showers %+v, want none for a draw equal to the usable heat", r.ColdShowers)
+	}
+}
+
+// TestTimelineWithUnevenSteps: with two-minute steps the timeline takes the first step at or after
+// each five-minute mark.
+func TestTimelineWithUnevenSteps(t *testing.T) {
+	loc := rome(t)
+	start := time.Date(2026, 12, 22, 0, 0, 0, 0, loc)
+	r := Simulate(testParams(loc), Inputs{Start: start, End: start.Add(20 * time.Minute), Step: 2 * time.Minute, InitialC: 60, Inlet: constInlet(15)})
+	var got []int
+	for _, pt := range r.Timeline {
+		got = append(got, int(pt.At.Sub(start)/time.Minute))
+	}
+	if want := []int{0, 6, 10, 16}; !slices.Equal(got, want) {
+		t.Errorf("timeline at minutes %v, want %v", got, want)
 	}
 }

@@ -39,7 +39,8 @@ func hm(day, h, m int) time.Time {
 // window (08:00-16:20 on weekdays) needs nothing, so the shadow tank only preheats back to its
 // two-shower minimum; a big draw at 16:23, right after the window ends, is more than that
 // minimum holds: a cold shower. Tuesday 07:30 is one long shower on a ready tank. Ten minutes
-// without data on Tuesday at noon leave the draws unknown until the next cutoff.
+// without data on Tuesday at noon make a gap from the cutoff before them to the one after: the
+// draws in it are not seen one by one, only their total, which the shadow takes at the gap start.
 func scenario() synth.Scenario {
 	sc := synth.Default(monday, monday.AddDate(0, 0, 2))
 	sc.Draws = []cycles.Draw{
@@ -254,10 +255,12 @@ func TestReplayText(t *testing.T) {
 		"Periodo simulato: dal lun 07/01/2030",
 		"Non simulato (prima del primo stacco del termostato): dal lun 07/01/2030 00:00",
 		"Prelievi stimati: 3",
-		"Energia vera:",
+		"Energia vera (misurata dalla presa, per verificare il modello): ",
+		"Sempre acceso simulato (stesso modello, stessi prelievi): ",
+		"Errore del modello (energia vera meno sempre acceso simulato, a parità di serbatoio finale): ",
 		"Frazione utile 0,85 (configurata):",
 		"serbatoio alla fine: ombra ",
-		"risparmio a parità di serbatoio finale",
+		"risparmio rispetto allo scaldabagno sempre acceso, simulato con lo stesso modello: ",
 		"lun 07/01 16:2",
 		"minuti con meno docce del richiesto",
 		"Lacune nei dati (prelievi stimati in blocco o sconosciuti): 1",

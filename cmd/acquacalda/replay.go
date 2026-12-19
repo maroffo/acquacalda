@@ -153,7 +153,7 @@ func writeReport(w io.Writer, res engine.Result, loc *time.Location) error {
 	} else {
 		p.f("Prelievi stimati: %d, in totale %s kWh\n", len(res.Draws), num(drawn, 2))
 	}
-	p.f("Energia vera: %s kWh, %s €\n", num(res.Real.KWh, 2), num(res.Real.EUR, 2))
+	p.f("Energia vera (misurata dalla presa, per verificare il modello): %s kWh, %s €\n", num(res.Real.KWh, 2), num(res.Real.EUR, 2))
 	approx := ""
 	if res.Approximate {
 		approx = " (approssimato)"
@@ -164,8 +164,19 @@ func writeReport(w io.Writer, res engine.Result, loc *time.Location) error {
 	} else {
 		p.f("Serbatoio vero alla fine: %s °C, stimato dall'ultimo stacco del termostato\n", num(res.RealEndC, 1))
 	}
+	b := res.Baseline
+	p.f("Sempre acceso simulato (stesso modello, stessi prelievi): %s kWh, %s €, serbatoio alla fine %s °C\n",
+		num(b.KWh, 2), num(b.EUR, 2), num(b.FinalC, 1))
+	modelError := ""
+	if b.ModelErrorPercent != nil {
+		modelError = " (" + signed(*b.ModelErrorPercent, 1) + "%)"
+	}
+	p.f("Errore del modello (energia vera meno sempre acceso simulato, a parità di serbatoio finale): %s kWh%s%s\n",
+		signed(b.ModelErrorKWh, 2), modelError, approx)
 	p.f("\nLegenda: frazione utile = quota del calore del serbatoio che le docce riescono a usare; " +
-		"ombra = serbatoio simulato comandato dal servizio; vero = scaldabagno reale, sempre acceso\n")
+		"ombra = serbatoio simulato comandato dal servizio; sempre acceso = lo stesso serbatoio simulato " +
+		"con lo scaldabagno sempre acceso, il termine di confronto dei risparmi; " +
+		"vero = scaldabagno reale, sempre acceso durante il dry run\n")
 
 	for _, sh := range res.Shadows {
 		label := ""
@@ -174,10 +185,10 @@ func writeReport(w io.Writer, res engine.Result, loc *time.Location) error {
 		}
 		p.f("\nFrazione utile %s%s:\n", num(sh.UsableFraction, 2), label)
 		p.f("  energia ombra %s kWh, %s €\n", num(sh.KWh, 2), num(sh.EUR, 2))
-		p.f("  serbatoio alla fine: ombra %s °C, vero %s °C\n", num(sh.FinalC, 1), num(res.RealEndC, 1))
+		p.f("  serbatoio alla fine: ombra %s °C, sempre acceso %s °C\n", num(sh.FinalC, 1), num(b.FinalC, 1))
 		p.f("  energia ombra a parità di serbatoio finale %s kWh, %s €\n", num(sh.AdjustedKWh, 2), num(sh.AdjustedEUR, 2))
-		p.f("  risparmio a parità di serbatoio finale %s kWh, %s €%s%s\n",
-			num(sh.SavedKWh, 2), num(sh.SavedEUR, 2), percent(sh.SavedKWh, res.Real.KWh), approx)
+		p.f("  risparmio rispetto allo scaldabagno sempre acceso, simulato con lo stesso modello: %s kWh, %s €%s%s\n",
+			num(sh.SavedKWh, 2), num(sh.SavedEUR, 2), percent(sh.SavedKWh, b.KWh), approx)
 		p.f("  docce fredde: %d\n", len(sh.ColdShowers))
 		for _, c := range sh.ColdShowers {
 			p.f("    %s: prelievo %s kWh, disponibili %s kWh\n", shortWhen(c.At, loc), num(c.DrawKWh, 2), num(c.AvailableKWh, 2))
@@ -225,6 +236,18 @@ func shortWhen(t time.Time, loc *time.Location) string {
 // num formats x with the given decimals and the decimal comma.
 func num(x float64, decimals int) string {
 	return strings.Replace(strconv.FormatFloat(x, 'f', decimals, 64), ".", ",", 1)
+}
+
+// signed is num with an explicit sign; a value that rounds to zero carries none.
+func signed(x float64, decimals int) string {
+	s := strings.TrimPrefix(num(x, decimals), "-")
+	switch {
+	case strings.Trim(s, "0,") == "":
+		return s
+	case x > 0:
+		return "+" + s
+	}
+	return "-" + s
 }
 
 // percent is " (12,3%)" of part over whole, or empty when whole is not positive.

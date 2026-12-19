@@ -1,4 +1,4 @@
-# ABOUTME: Build and quality targets for acquacalda: formatting, vet, lint, unit/integration tests, end-to-end test
+# ABOUTME: Build and quality targets for acquacalda: formatting, vet, lint, unit/integration tests, end-to-end test, vulnerability scan
 # ABOUTME: `make check` is the gate before every commit; `make test-e2e` builds the binary and runs it on a fixture
 
 GO ?= go

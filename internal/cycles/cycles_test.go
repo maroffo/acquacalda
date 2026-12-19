@@ -202,3 +202,66 @@ func TestInferDraws(t *testing.T) {
 		})
 	}
 }
+
+// TestMeasuredCycles (review R4) pins Detect and InferDraws on a fixture shaped like the cycles
+// measured with the plug always on (quality_reports/research: duration, energy and pause before
+// each cycle; relative times only). Every pause and duration is a whole number of minutes, so at
+// 60 W the losses since the previous cutoff are one Wh per minute and the draws are easy to check
+// by hand. The five cycles the research labels as standing losses yield no draw; the second
+// cycle, the end of the initial filling, reads as a small draw.
+func TestMeasuredCycles(t *testing.T) {
+	measured := []struct {
+		pauseMin, durMin int
+		kwh              float64
+	}{
+		{0, 222, 4.56}, {67, 13, 0.25}, {98, 115, 2.36}, {284, 11, 0.23}, {233, 13, 0.26}, {28, 25, 0.51},
+		{96, 24, 0.49}, {162, 9, 0.18}, {107, 27, 0.56}, {151, 9, 0.19}, {146, 10, 0.20}, {4, 52, 1.09},
+	}
+	const every = 30 * time.Second
+	var samples []Sample
+	var starts []time.Time
+	at := t0
+	for _, m := range measured {
+		for end := at.Add(time.Duration(m.pauseMin) * time.Minute); at.Before(end); at = at.Add(every) {
+			samples = append(samples, Sample{At: at, On: true})
+		}
+		starts = append(starts, at)
+		power := m.kwh * 1000 / (float64(m.durMin) / 60)
+		for end := at.Add(time.Duration(m.durMin) * time.Minute); at.Before(end); at = at.Add(every) {
+			samples = append(samples, Sample{At: at, On: true, PowerW: power})
+		}
+	}
+	for range 10 { // an idle tail: the thermostat cut the last cycle
+		samples = append(samples, Sample{At: at, On: true})
+		at = at.Add(every)
+	}
+
+	cs := Detect(samples, 100, 90*time.Second)
+	if len(cs) != len(measured) {
+		t.Fatalf("Detect found %d cycles, want %d", len(cs), len(measured))
+	}
+	for i, m := range measured {
+		c := cs[i]
+		pause := time.Duration(m.pauseMin) * time.Minute
+		if !c.Start.Equal(starts[i]) || c.End.Sub(c.Start) != time.Duration(m.durMin)*time.Minute ||
+			math.Abs(c.EnergyWh-m.kwh*1000) > 1e-6 || c.PauseBefore != pause ||
+			!c.EndedByCutoff || c.HasGap || c.GapBefore {
+			t.Errorf("cycle %d = %+v, want %d min, %.2f kWh, pause %v, clean and ended by the cutoff", i+1, c, m.durMin, m.kwh, pause)
+		}
+	}
+
+	draws, gaps := InferDraws(cs, 60, 100, 2*time.Minute)
+	// Energy minus one Wh per minute since the previous cutoff (its pause plus its duration):
+	// cycle 2: 250 - 80; 3: 2360 - 213; 6: 510 - 53; 7: 490 - 120; 9: 560 - 134; 12: 1090 - 56.
+	// Cycles 4, 5, 8, 10 and 11 give -65, 14, 9, 30 and 44 Wh: below the 100 Wh minimum.
+	want := map[int]float64{1: 170, 2: 2147, 5: 457, 6: 370, 8: 426, 11: 1034}
+	if len(draws) != len(want) || len(gaps) != 0 {
+		t.Fatalf("draws %+v, gaps %+v; want %d draws and no gaps", draws, gaps, len(want))
+	}
+	for _, d := range draws {
+		w, ok := want[d.Cycle]
+		if !ok || math.Abs(d.EnergyWh-w) > 1e-6 || !d.At.Equal(starts[d.Cycle].Add(-2*time.Minute)) {
+			t.Errorf("draw %+v, want %.0f Wh two minutes before cycle %d", d, w, d.Cycle+1)
+		}
+	}
+}

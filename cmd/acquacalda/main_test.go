@@ -191,15 +191,15 @@ func TestReplayText(t *testing.T) {
 		"Non simulato (prima del primo stacco del termostato): dal lun 07/01/2030 00:00 al lun 07/01/2030 0",
 		"Cicli:",
 		"Prelievi stimati: 3",
-		"Energia vera:",
+		"Energia vera (misurata dalla presa, per verificare il modello): ",
+		"Sempre acceso simulato (stesso modello, stessi prelievi): ",
 		"Frazione utile 0,70",
 		"Frazione utile 0,85 (configurata)",
 		"Frazione utile 1,00",
 		"Serbatoio vero alla fine: 8",
-		"serbatoio alla fine: ombra ",
 		"energia ombra a parità di serbatoio finale",
-		"risparmio a parità di serbatoio finale",
 		"Legenda: frazione utile = ",
+		"; sempre acceso = ",
 		"lun 07/01 16:2",
 		"minuti con meno docce del richiesto",
 		"Lacune nei dati",
@@ -210,14 +210,33 @@ func TestReplayText(t *testing.T) {
 		}
 	}
 	// Review M4: the fixture has a data hole, so every saving is marked approximate.
-	if n := len(regexp.MustCompile(`risparmio a parità di serbatoio finale .*\(approssimato\)`).FindAllString(stdout, -1)); n != 3 {
-		t.Errorf("%d savings marked approximate, want all 3:\n%s", n, stdout)
+	if n := len(regexp.MustCompile(`risparmio rispetto allo scaldabagno sempre acceso, simulato con lo stesso modello: -?\d+,\d\d kWh, -?\d+,\d\d € \(-?\d+,\d%\) \(approssimato\)`).FindAllString(stdout, -1)); n != 3 {
+		t.Errorf("%d savings against the always-on baseline marked approximate, want all 3:\n%s", n, stdout)
+	}
+	// Review R4: the shadows end against the baseline's tank, and the model error is visible.
+	if n := len(regexp.MustCompile(`serbatoio alla fine: ombra \d+,\d °C, sempre acceso \d+,\d °C`).FindAllString(stdout, -1)); n != 3 {
+		t.Errorf("%d shadows compare their end with the always-on one, want 3:\n%s", n, stdout)
+	}
+	if !regexp.MustCompile(`Errore del modello \(energia vera meno sempre acceso simulato, a parità di serbatoio finale\): [+-]?\d+,\d\d kWh \([+-]?\d+,\d%\) \(approssimato\)`).MatchString(stdout) {
+		t.Errorf("output lacks the model error with its sign and percentage:\n%s", stdout)
 	}
 	if regexp.MustCompile(`\d\.\d`).MatchString(stdout) {
 		t.Errorf("numbers should use the decimal comma:\n%s", stdout)
 	}
 	if strings.ContainsRune(stdout, '\u2014') {
 		t.Errorf("output contains an em dash")
+	}
+}
+
+func TestSigned(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		x    float64
+		want string
+	}{{0.158, "+0,16"}, {-0.158, "-0,16"}, {0, "0,00"}, {0.001, "0,00"}, {-0.001, "0,00"}, {12, "+12,00"}} {
+		if got := signed(c.x, 2); got != c.want {
+			t.Errorf("signed(%v, 2) = %q, want %q", c.x, got, c.want)
+		}
 	}
 }
 

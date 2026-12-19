@@ -358,3 +358,133 @@ func TestRequiredMatchesFullScan(t *testing.T) {
 		}
 	}
 }
+
+// TestPreheatAcrossDST (review R2): the preheat counts real time, not wall-clock time. At 01:30
+// the night ends at 06:00 on the wall clock, but on the spring night only 3.5 real hours later
+// and on the autumn night 5.5. The requirement is the two-shower temperature minus what the
+// heater adds in that real time, less the preheat margin.
+func TestPreheatAcrossDST(t *testing.T) {
+	loc := rome(t)
+	p := testParams(loc)
+	twoShowers := p.Tank.TempFor(2, inlet)
+	margin := p.PreheatMargin.Hours()
+	tests := []struct {
+		name      string
+		now       time.Time
+		realHours float64
+	}{
+		{"spring night, 01:30 CET", time.Date(2027, 3, 28, 1, 30, 0, 0, loc), 3.5},
+		{"autumn night, 01:30 CEST", time.Date(2027, 10, 31, 1, 30, 0, 0, loc), 5.5},
+		{"ordinary night, 01:30", time.Date(2027, 3, 21, 1, 30, 0, 0, loc), 4.5},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := time.Date(tc.now.Year(), tc.now.Month(), tc.now.Day(), 6, 0, 0, 0, loc).Sub(tc.now).Hours(); got != tc.realHours {
+				t.Fatalf("setup: 06:00 is %v real hours after %v, want %v", got, tc.now, tc.realHours)
+			}
+			d := Decide(p, State{Now: tc.now, TankC: 30, InletC: inlet})
+			if d.Need.Reason != schedule.ReasonNight {
+				t.Fatalf("need %+v, want the night", d.Need)
+			}
+			near(t, "RequiredC", d.RequiredC, twoShowers-p.Tank.HeatRateKPerHour()*(tc.realHours-margin), 1e-9)
+		})
+	}
+}
+
+// TestRequirementAtTheHorizonEdge (review R12): a need starting exactly at the end of the
+// horizon counts.
+func TestRequirementAtTheHorizonEdge(t *testing.T) {
+	loc := rome(t)
+	p := testParams(loc)
+	p.Horizon = 2 * time.Hour
+	now := time.Date(2026, 12, 22, 4, 0, 0, 0, loc) // the night ends exactly two hours later
+	d := Decide(p, State{Now: now, TankC: 30, InletC: inlet})
+	near(t, "RequiredC", d.RequiredC, p.Tank.TempFor(2, inlet)-p.Tank.HeatRateKPerHour()*(2-p.PreheatMargin.Hours()), 1e-9)
+
+	p.Horizon = 2*time.Hour - p.Step // one sample short: nothing is required
+	if d := Decide(p, State{Now: now, TankC: 30, InletC: inlet}); !math.IsInf(d.RequiredC, -1) {
+		t.Errorf("RequiredC = %v with the need just past the horizon, want -Inf", d.RequiredC)
+	}
+}
+
+// TestFullTankWithAnUnreachableRequirement (review R5): when the requirement is above the cutoff
+// it is capped there; a tank at the cutoff is then as warm as it can get and the heater stays off.
+func TestFullTankWithAnUnreachableRequirement(t *testing.T) {
+	loc := rome(t)
+	p := testParams(loc)
+	now := time.Date(2026, 12, 21, 19, 0, 0, 0, loc) // base need
+	for _, commanded := range []bool{false, true} {
+		d := Decide(p, State{Now: now, TankC: p.Tank.CutoffC, InletC: -60, HeaterCommanded: commanded})
+		if d.RequiredC != p.Tank.CutoffC || d.TargetC != p.Tank.CutoffC {
+			t.Fatalf("RequiredC %v TargetC %v, want both capped at the cutoff", d.RequiredC, d.TargetC)
+		}
+		if d.On || d.Reason != ReasonReady {
+			t.Errorf("commanded %v: on %v (%q), want off and ready", commanded, d.On, d.Reason)
+		}
+	}
+	// Just below the cutoff the requirement is not met: heat.
+	if d := Decide(p, State{Now: now, TankC: p.Tank.CutoffC - 0.01, InletC: -60}); !d.On || d.Reason != ReasonBelowRequired {
+		t.Errorf("just below the cutoff: on %v (%q), want on below the requirement", d.On, d.Reason)
+	}
+}
+
+// TestHysteresisCutoffMargin (review R7): once on, heating continues inside the band only up to
+// half a kelvin below the cutoff, where the thermostat takes over.
+func TestHysteresisCutoffMargin(t *testing.T) {
+	loc := rome(t)
+	now := time.Date(2026, 12, 21, 19, 0, 0, 0, loc) // base need
+	p := testParams(loc)
+	required := p.Tank.TempFor(2, inlet)
+	p.Tank.CutoffC = required + 1 // the band (required + 3 K) reaches past the cutoff
+	tests := []struct {
+		name   string
+		tankC  float64
+		wantOn bool
+	}{
+		{"0.52 K below the cutoff keeps heating", p.Tank.CutoffC - 0.52, true},
+		{"exactly at the margin stops", p.Tank.CutoffC - cutoffMarginK, false},
+		{"0.48 K below the cutoff stops", p.Tank.CutoffC - 0.48, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			d := Decide(p, State{Now: now, TankC: tc.tankC, InletC: inlet, HeaterCommanded: true})
+			if d.On != tc.wantOn {
+				t.Errorf("on %v (%q) at %.2f °C with the cutoff at %.2f, want %v", d.On, d.Reason, tc.tankC, p.Tank.CutoffC, tc.wantOn)
+			}
+		})
+	}
+	// The top of the band itself, far from the cutoff: exactly required + band stops.
+	p = testParams(loc)
+	d := Decide(p, State{Now: now, TankC: 50, InletC: inlet})
+	if got := Decide(p, State{Now: now, TankC: d.RequiredC + p.HysteresisK, InletC: inlet, HeaterCommanded: true}); got.On {
+		t.Errorf("at exactly the top of the band: on (%q), want off", got.Reason)
+	}
+}
+
+// TestWeeklyChargeAutumnAndUTC (review R3): the charge window is on the local wall clock, also on
+// the autumn transition day, and Now may come in any location.
+func TestWeeklyChargeAutumnAndUTC(t *testing.T) {
+	loc := rome(t)
+	tests := []struct {
+		name   string
+		charge WeeklyCharge
+		now    time.Time
+		wantOn bool
+	}{
+		// 31 October 2027 is a Sunday with 25 hours: 15:00 CET is 14:00 UTC.
+		{"autumn Sunday 14:30, before the 15:00 start", WeeklyCharge{Weekday: time.Sunday, Start: schedule.Clock{Hour: 15}, MaxDuration: 8 * time.Hour}, time.Date(2027, 10, 31, 14, 30, 0, 0, loc), false},
+		{"autumn Sunday 15:00", WeeklyCharge{Weekday: time.Sunday, Start: schedule.Clock{Hour: 15}, MaxDuration: 8 * time.Hour}, time.Date(2027, 10, 31, 15, 0, 0, 0, loc), true},
+		// Saturday 23:30 UTC is Sunday 00:30 in Rome (winter): inside a Sunday 00:00 charge.
+		{"Now in UTC on the previous calendar day", WeeklyCharge{Weekday: time.Sunday, Start: schedule.Clock{}, MaxDuration: 2 * time.Hour}, time.Date(2026, 12, 26, 23, 30, 0, 0, time.UTC), true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := testParams(loc)
+			p.WeeklyCharge = tc.charge
+			d := Decide(p, State{Now: tc.now, TankC: 88, InletC: inlet})
+			if d.On != tc.wantOn {
+				t.Errorf("at %v (%v local): on %v (%q), want %v", tc.now, tc.now.In(loc), d.On, d.Reason, tc.wantOn)
+			}
+		})
+	}
+}

@@ -1,5 +1,5 @@
 // ABOUTME: Tests for the local HTTP API with httptest, a temporary store, a fake termometri and a fixed clock
-// ABOUTME: Covers every endpoint, input validation, JSON errors, the loopback Host and Origin guard, and server timeouts
+// ABOUTME: Covers every endpoint, input validation, JSON errors, the Host, Origin and Sec-Fetch-Site guard, one report at a time, the calendar cap and server timeouts
 
 package api
 

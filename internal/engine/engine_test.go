@@ -14,6 +14,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	_ "time/tzdata" // Europe/Rome on any machine
 
 	"github.com/maroffo/acquacalda/internal/config"
 	"github.com/maroffo/acquacalda/internal/cycles"
@@ -297,6 +298,24 @@ func TestEvaluateTwoDays(t *testing.T) {
 	if len(res.Shadows) != 3 {
 		t.Fatalf("got %d shadows, want 3", len(res.Shadows))
 	}
+	// The synthetic tank follows the model, with a 3 K thermostat band the model lacks. The
+	// inference charges every draw with the losses at the cutoff, while the tank is colder after
+	// it: the inferred draws come out a little short, and that shortfall is the model error.
+	var planned, inferred float64
+	for i, want := range sc.Draws {
+		planned += want.EnergyWh / 1000
+		inferred += res.Draws[i].KWh
+	}
+	b := res.Baseline
+	if b.KWh <= 0 || b.FinalC < 89.9 || math.Abs(b.EUR-b.KWh*0.30) > 1e-9 {
+		t.Errorf("baseline %+v, want a full simulated tank", b)
+	}
+	if short := planned - inferred; short <= 0 || math.Abs(b.ModelErrorKWh-short) > 0.05 {
+		t.Errorf("model error %.3f kWh, want the draws' shortfall %.3f kWh within 0.05", b.ModelErrorKWh, short)
+	}
+	if b.ModelErrorPercent == nil || math.Abs(*b.ModelErrorPercent-100*b.ModelErrorKWh/b.KWh) > 1e-9 {
+		t.Errorf("model error percent %v, want %.3f", b.ModelErrorPercent, 100*b.ModelErrorKWh/b.KWh)
+	}
 	// The real tank restarts 3 K below the cutoff: at the end it is between 87 and 90 °C.
 	if res.RealEndC < 86.9 || res.RealEndC > 90 {
 		t.Errorf("real end temperature %.2f °C, want between 87 and 90", res.RealEndC)
@@ -313,9 +332,10 @@ func TestEvaluateTwoDays(t *testing.T) {
 			primary = &res.Shadows[i]
 		}
 		// The arithmetic is pinned by TestComparisonLiteral; here only its direction: every
-		// shadow ends colder than the real tank, so it is charged heat, and saves less than raw.
-		if sh.FinalC >= res.RealEndC || sh.AdjustedKWh <= sh.KWh || sh.SavedKWh >= res.Real.KWh-sh.KWh {
-			t.Errorf("shadow %v: %+v with the real tank at %.2f °C: want a colder shadow charged for it", sh.UsableFraction, sh, res.RealEndC)
+		// shadow ends colder than the always-on baseline, so it is charged heat, and saves less
+		// than the raw difference.
+		if sh.FinalC >= res.Baseline.FinalC || sh.AdjustedKWh <= sh.KWh || sh.SavedKWh >= res.Baseline.KWh-sh.KWh || sh.SavedKWh <= 0 {
+			t.Errorf("shadow %v: %+v with the baseline %+v: want a colder shadow charged for it, saving something", sh.UsableFraction, sh, res.Baseline)
 		}
 		// The big draw right after the day window is more than any shadow keeps ready.
 		if !slices.ContainsFunc(sh.ColdShowers, func(c ColdShower) bool { return near(c.At, hm(0, 16, 23), 5*time.Minute) }) {
@@ -536,22 +556,21 @@ func TestSavingsAtEqualEndState(t *testing.T) {
 		t.Fatalf("real energy %.2f kWh, want over 1 kWh of losses in a day", res.Real.KWh)
 	}
 
-	// Losses avoided: the real tank swings between 87 and 90 °C (88.5 on average), the shadow
-	// tank follows its timeline. The 30 s sampling counts the last heating interval of each
-	// cycle at full power, a few Wh per cycle: hence the tolerance.
+	// Losses avoided: the simulated always-on tank stays at the cutoff, the shadow tank follows
+	// its timeline (a 5-minute sum of the same Newton losses: hence the small tolerance).
 	k := Params(testConfig(), time.UTC).Tank.LossCoeffWPerK()
 	var avoidedWh float64
 	for _, p := range res.Timeline {
-		avoidedWh += k * (88.5 - p.TankC) * (5 * time.Minute).Hours()
+		avoidedWh += k * (90 - p.TankC) * (5 * time.Minute).Hours()
 	}
-	t.Logf("real %.3f kWh, raw saving %.3f kWh, at equal end state %.3f kWh, avoided losses %.3f kWh, ends real %.2f °C shadow %.2f °C",
-		res.Real.KWh, res.Real.KWh-sh.KWh, sh.SavedKWh, avoidedWh/1000, res.RealEndC, sh.FinalC)
-	if math.Abs(sh.SavedKWh-avoidedWh/1000) > 0.05 {
+	t.Logf("baseline %.3f kWh, raw saving %.3f kWh, at equal end state %.3f kWh, avoided losses %.3f kWh, model error %.3f kWh",
+		res.Baseline.KWh, res.Baseline.KWh-sh.KWh, sh.SavedKWh, avoidedWh/1000, res.Baseline.ModelErrorKWh)
+	if math.Abs(sh.SavedKWh-avoidedWh/1000) > 0.01 {
 		t.Errorf("saving at equal end state %.3f kWh, want the avoided losses %.3f kWh (raw saving was %.2f kWh)",
-			sh.SavedKWh, avoidedWh/1000, res.Real.KWh-sh.KWh)
+			sh.SavedKWh, avoidedWh/1000, res.Baseline.KWh-sh.KWh)
 	}
-	if sh.SavedKWh <= 0 || sh.SavedKWh > 0.25*res.Real.KWh {
-		t.Errorf("saving at equal end state %.3f kWh of %.3f, want a small positive share", sh.SavedKWh, res.Real.KWh)
+	if sh.SavedKWh <= 0 || sh.SavedKWh > 0.25*res.Baseline.KWh {
+		t.Errorf("saving at equal end state %.3f kWh of %.3f, want a small positive share", sh.SavedKWh, res.Baseline.KWh)
 	}
 }
 
@@ -884,10 +903,11 @@ func TestEvaluateStaleDecision(t *testing.T) {
 }
 
 // TestComparisonLiteral (review m19): the saving at equal end state on hand-computed numbers.
-// Real: 10 kWh, tank at 85 °C at the end; capacity 93.04 Wh/K; tariff 0.30 euro/kWh.
+// Baseline: 10 kWh, tank at 85 °C at the end; capacity 93.04 Wh/K; tariff 0.30 euro/kWh.
 func TestComparisonLiteral(t *testing.T) {
 	t.Parallel()
-	c := comparison{realKWh: 10, realEndC: 85, capacityWhPerK: 93.04, tariff: 0.30}
+	// The simulated always-on baseline: 10 kWh, ending at 85 °C.
+	c := comparison{baselineKWh: 10, baselineEndC: 85, capacityWhPerK: 93.04, tariff: 0.30}
 	tests := []struct {
 		name                         string
 		energyWh, finalC             float64
@@ -961,5 +981,90 @@ func TestEvaluateCutoffAtTheLastSample(t *testing.T) {
 	}
 	if res.EnoughData || res.Decision != nil {
 		t.Errorf("enough data %v, decision %+v; want not enough data", res.EnoughData, res.Decision)
+	}
+}
+
+// TestSavingsRobustToLossMismatch (review R4): the real tank loses 54 or 73 W at the cutoff while
+// the model assumes 60 W. The mismatch must show up as model error, not as savings. The stated
+// bound: the model error moves by at least 40% of the loss difference at the cutoff over the
+// simulated hours (the tank is not always at the cutoff, and the inference books part of the
+// extra heat as draws, which the baseline and the shadows share), while the saving moves by at
+// most 0.1 kWh, less than the model error moves in either case.
+func TestSavingsRobustToLossMismatch(t *testing.T) {
+	t.Parallel()
+	run := func(lossW float64) (Result, Shadow) {
+		st := openStore(t)
+		sc := twoDays()
+		sc.Tank.LossWAtCutoff = lossW
+		insert(t, st, sc.Samples())
+		outdoor := constOutdoor(monday.Add(-3*time.Hour), monday.AddDate(0, 0, 3), 10)
+		res, err := Evaluate(t.Context(), deps(st, outdoor), monday, monday.AddDate(0, 0, 2), time.Time{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range res.Shadows {
+			if s.Primary {
+				return res, s
+			}
+		}
+		t.Fatal("no primary shadow")
+		return res, Shadow{}
+	}
+	r54, s54 := run(54)
+	r60, s60 := run(60)
+	r73, s73 := run(73)
+	for _, x := range []struct {
+		w float64
+		r Result
+		s Shadow
+	}{{54, r54, s54}, {60, r60, s60}, {73, r73, s73}} {
+		t.Logf("losses %.0f W: real %.3f kWh, baseline %.3f kWh, model error %+.3f kWh, saving %.3f kWh", x.w, x.r.Real.KWh, x.r.Baseline.KWh, x.r.Baseline.ModelErrorKWh, x.s.SavedKWh)
+	}
+
+	hours := r60.End.Sub(r60.Start).Hours()
+	for _, x := range []struct {
+		w                  float64
+		modelError, saving float64 // moves from the 60 W run, signed as the losses move
+	}{
+		{73, r73.Baseline.ModelErrorKWh - r60.Baseline.ModelErrorKWh, s73.SavedKWh - s60.SavedKWh},
+		{54, r60.Baseline.ModelErrorKWh - r54.Baseline.ModelErrorKWh, s60.SavedKWh - s54.SavedKWh},
+	} {
+		if want := 0.4 * math.Abs(x.w-60) * hours / 1000; x.modelError < want {
+			t.Errorf("%.0f W: model error moved by %.3f kWh, want at least %.3f", x.w, x.modelError, want)
+		}
+		if math.Abs(x.saving) > 0.1 || math.Abs(x.saving) >= x.modelError {
+			t.Errorf("%.0f W: saving moved by %.3f kWh, want at most 0.1 and less than the model error (%.3f)", x.w, x.saving, x.modelError)
+		}
+	}
+}
+
+// TestEvaluateInRomeAcrossDST (review R3): the engine evaluates the schedule on the configured
+// wall clock. On the spring night the night ends at 06:00 in Rome, which is 04:00 UTC that day
+// and not 05:00 as the day before.
+func TestEvaluateInRomeAcrossDST(t *testing.T) {
+	t.Parallel()
+	rome, err := time.LoadLocation("Europe/Rome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	start, end := time.Date(2027, 3, 27, 20, 0, 0, 0, rome), time.Date(2027, 3, 28, 9, 0, 0, 0, rome)
+	st := openStore(t)
+	insert(t, st, synth.Default(start, end).Samples())
+	d := deps(st, nil)
+	d.Location = rome
+	res, err := Evaluate(t.Context(), d, start, end, time.Time{}, nil)
+	if err != nil || !res.EnoughData {
+		t.Fatalf("Evaluate: %v, enough data %v", err, res.EnoughData)
+	}
+	nightEnd := time.Date(2027, 3, 28, 4, 0, 0, 0, time.UTC)
+	var firstBase time.Time
+	for _, p := range res.Timeline {
+		if p.At.After(time.Date(2027, 3, 28, 0, 0, 0, 0, time.UTC)) && p.Need == 2 {
+			firstBase = p.At
+			break
+		}
+	}
+	if firstBase.Before(nightEnd) || !firstBase.Before(nightEnd.Add(5*time.Minute)) {
+		t.Errorf("two showers needed from %v (%v in Rome), want the first point at or after 06:00 CEST (%v)", firstBase.UTC(), firstBase.In(rome), nightEnd)
 	}
 }

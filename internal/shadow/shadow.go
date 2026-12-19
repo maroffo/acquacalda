@@ -27,7 +27,10 @@ type Inputs struct {
 	Inlet      func(time.Time) float64
 	Schedule   schedule.Inputs
 	Manual     []schedule.Interval // manual switch-ons, each lasting its interval
-	Gaps       []schedule.Interval // periods with unknown draws, reported as they overlap the run
+	Gaps       []schedule.Interval // periods in which the draws were not seen one by one; reported as they overlap the run
+	// AlwaysOn commands the heater on at every step, whatever the policy decides: the water
+	// heater left on, as during the dry run. The thermostat still caps the tank at the cutoff.
+	AlwaysOn bool
 }
 
 // ColdShower is a draw that found less usable heat in the shadow tank than it took.
@@ -64,7 +67,7 @@ type Report struct {
 
 // Simulate runs the shadow tank from in.Start to in.End. At each step it asks the policy for a
 // decision, heats (at most to the cutoff), applies losses, then applies the draws falling in
-// the step. The cutoff seen by the shadow is fed back to the policy for the weekly charge.
+// the step. The last step is shortened to end exactly at in.End. The cutoff seen by the shadow is fed back to the policy for the weekly charge.
 // in.Inlet must not be nil.
 func Simulate(p policy.Params, in Inputs) Report {
 	step := in.Step
@@ -93,6 +96,7 @@ func Simulate(p policy.Params, in Inputs) Report {
 	nextPoint := in.Start
 
 	for t := in.Start; t.Before(in.End); t = t.Add(step) {
+		dt := min(step, in.End.Sub(t))
 		inlet := in.Inlet(t)
 		d := policy.Decide(p, policy.State{
 			Now: t, TankC: temp, InletC: inlet,
@@ -101,6 +105,9 @@ func Simulate(p policy.Params, in Inputs) Report {
 			LastCutoff:      lastCutoff,
 			Inputs:          in.Schedule,
 		})
+		if in.AlwaysOn {
+			d.On = true
+		}
 		commanded = d.On
 
 		if !t.Before(nextPoint) {
@@ -108,27 +115,24 @@ func Simulate(p policy.Params, in Inputs) Report {
 			nextPoint = nextPoint.Add(timelineEvery)
 		}
 		if d.Need.Showers > 0 && tk.Showers(temp, inlet) < float64(d.Need.Showers) {
-			deficit += step
+			deficit += dt
 		}
 
 		if d.On && tk.HeaterW > 0 {
-			heat := tk.HeatWh(temp, tk.HeaterW, step)
+			heat := tk.HeatWh(temp, tk.HeaterW, dt)
 			r.EnergyWh += heat
 			onHours += heat / tk.HeaterW
-			if heat < tk.HeaterW*step.Hours() {
-				lastCutoff = t.Add(step) // the thermostat stopped the heater during this step
+			if heat < tk.HeaterW*dt.Hours() {
+				lastCutoff = t.Add(dt) // the thermostat stopped the heater during this step
 			}
-			temp = tk.Step(temp, tk.HeaterW, step)
+			temp = tk.Step(temp, tk.HeaterW, dt)
 		} else {
-			temp = tk.Step(temp, 0, step)
+			temp = tk.Step(temp, 0, dt)
 		}
 
-		end := t.Add(step)
+		end := t.Add(dt) // never after in.End: draws at or after the end stay out
 		for ; next < len(draws) && draws[next].At.Before(end); next++ {
 			dr := draws[next]
-			if !dr.At.Before(in.End) {
-				break
-			}
 			r.DrawWh += dr.EnergyWh
 			if avail := tk.UsableWh(temp, inlet); dr.EnergyWh > avail {
 				r.ColdShowers = append(r.ColdShowers, ColdShower{At: dr.At, DrawWh: dr.EnergyWh, AvailableWh: avail})

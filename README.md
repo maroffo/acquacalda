@@ -22,7 +22,7 @@ della presa arriverà solo dopo aver valutato i risultati del dry run.
 
 ## Requisiti
 
-- macOS e Go 1.27 o successivo; per `make check` anche golangci-lint 2, per `make vuln`
+- macOS e Go 1.27.5 o successivo; per `make check` anche golangci-lint 2, per `make vuln`
   anche govulncheck (`go install golang.org/x/vuln/cmd/govulncheck@latest`).
 - Una presa Meross MSS210P con misura della potenza, raggiungibile nella rete locale.
 - La chiave Meross nel Portachiavi di macOS (vedi sotto).
@@ -149,15 +149,20 @@ bin/acquacalda run                                            # servizio in dry 
 Ogni comando accetta `-config <file>`; senza, usa il file predefinito.
 
 - `import-logger <db>` copia i campioni del registratore Python. Il file è aperto in sola
-  lettura e ripetere l’importazione non crea doppioni.
+  lettura e ripetere l’importazione non crea doppioni. Il registratore usa il journal
+  predefinito di SQLite e basta poter leggere il file; se invece il database è in modalità
+  WAL, la sua cartella deve essere scrivibile, perché SQLite crea accanto al file i
+  compagni `-wal` e `-shm` anche per leggere.
 - `import-calendar <file.json>` legge `{"events":[{"title","start","end"}]}` con orari
   RFC 3339 e sostituisce gli eventi salvati fra il primo e l’ultimo istante del file.
 - `replay [-from] [-to] [-json]` simula il serbatoio ombra sul periodo (predefinito: dal
-  primo all’ultimo campione) e stampa cicli, prelievi stimati, energia vera, e per le
-  frazioni utili 0,7, quella configurata e 1,0 l’energia ombra, gli euro, il risparmio, le
-  docce fredde e i minuti con meno docce del richiesto; poi le lacune nei dati. Il
-  risparmio è a parità di serbatoio finale (vedi il glossario) ed è segnato
-  “(approssimato)” quando ci sono lacune. Le date sono `AAAA-MM-GG` in ora locale (`-to`
+  primo all’ultimo campione) e stampa cicli, prelievi stimati, energia vera, il sempre
+  acceso simulato con l’errore del modello, e per le frazioni utili 0,7, quella configurata
+  e 1,0 l’energia ombra, gli euro, il risparmio, le docce fredde e i minuti con meno docce
+  del richiesto; poi le lacune nei dati. Il risparmio è rispetto allo scaldabagno sempre
+  acceso simulato con lo stesso modello, a parità di serbatoio finale; l’energia vera
+  serve solo a verificare il modello (vedi il glossario). Risparmio ed errore del modello
+  sono segnati “(approssimato)” quando ci sono lacune. Le date sono `AAAA-MM-GG` in ora locale (`-to`
   include tutto quel giorno) o istanti RFC 3339 (`-to` escluso); `-json` stampa il
   risultato completo.
 - `run` legge la presa ogni `plug.poll_seconds`, ricalcola la decisione ogni 5 minuti sugli
@@ -218,6 +223,14 @@ curl -s -X POST http://127.0.0.1:8765/v1/heat-now
 - **Vero e ombra**: “vero” è lo scaldabagno reale, che durante il dry run resta sempre
   acceso; “ombra” è un serbatoio simulato, acceso e spento dalle decisioni del servizio,
   che subisce gli stessi prelievi d’acqua stimati da quello vero.
+- **Sempre acceso simulato**: lo stesso serbatoio simulato, con gli stessi prelievi e dallo
+  stesso istante, ma con lo scaldabagno sempre acceso. È il termine di confronto del
+  risparmio: ombra e sempre acceso usano lo stesso modello, quindi un errore del modello
+  pesa su entrambi e non diventa risparmio.
+- **Errore del modello**: energia vera meno energia del sempre acceso simulato, a parità di
+  serbatoio finale, in kWh e in percentuale del sempre acceso. Mostra quanto il modello
+  (dispersioni, prelievi stimati) si scosta dalla presa; non entra nel risparmio. Un valore
+  positivo vuol dire che lo scaldabagno vero ha consumato più del modello.
 - **Prelievo stimato**: calore preso dal serbatoio, ricavato dall’energia di un ciclo di
   riscaldamento meno le dispersioni dall’ultimo stacco del termostato.
 - **Lacuna**: periodo in cui i prelievi non si vedono uno per uno (dati mancanti, presa
@@ -228,9 +241,11 @@ curl -s -X POST http://127.0.0.1:8765/v1/heat-now
 - **Frazione utile**: la quota del calore nel serbatoio che le docce riescono davvero a
   usare (il resto si perde nella miscelazione con l’acqua fredda che entra). Con la sola
   presa non si misura: per questo il rapporto mostra 0,7, il valore configurato e 1,0.
-- **A parità di serbatoio finale**: alla fine del periodo l’ombra e il vero hanno
-  temperature diverse. All’energia ombra si aggiunge (o si toglie) il calore che porta
-  l’ombra alla temperatura finale stimata del vero; il risparmio usa questo valore.
+- **A parità di serbatoio finale**: alla fine del periodo i serbatoi hanno temperature
+  diverse. All’energia ombra si aggiunge (o si toglie) il calore che porta l’ombra alla
+  temperatura finale del sempre acceso simulato, e il risparmio usa questo valore. Allo
+  stesso modo l’errore del modello porta il vero, stimato dall’ultimo stacco del
+  termostato, alla temperatura finale del sempre acceso.
 - **Doccia fredda**: un prelievo che nell’ombra trova meno calore utile di quello preso.
 - **Minuti con meno docce del richiesto**: minuti in cui l’ombra ha meno docce pronte di
   quelle richieste; contano solo fuori dalle fasce di risparmio (quando ne serve almeno una).

@@ -214,3 +214,40 @@ func TestImportLoggerWrongSchema(t *testing.T) {
 		t.Fatal("want error for a database without a samples table")
 	}
 }
+
+// TestImportLoggerFromLiveWAL (review R11): the logger may keep its database open in WAL mode;
+// rows still in the write-ahead log, not yet checkpointed, are imported too. Opening a WAL
+// database read-only needs its directory to be writable (SQLite creates the -shm file): the
+// README says so.
+func TestImportLoggerFromLiveWAL(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "logger.sqlite")
+	writer, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = writer.Close() })
+	writer.SetMaxOpenConns(1) // one connection keeps the WAL open, as the logger does
+	ctx := t.Context()
+	if _, err := writer.ExecContext(ctx, `PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;
+		CREATE TABLE samples (ts INTEGER PRIMARY KEY, onoff INTEGER, power_raw INTEGER, voltage_raw INTEGER, current_raw INTEGER)`); err != nil {
+		t.Fatal(err)
+	}
+	for i := range 3 {
+		if _, err := writer.ExecContext(ctx, `INSERT INTO samples VALUES (?, 1, 1240000, 2300, 5400)`, 1_800_000_000+30*i); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if fi, err := os.Stat(path + "-wal"); err != nil || fi.Size() == 0 {
+		t.Fatalf("setup: the rows should still be in the WAL file (%v)", err)
+	}
+
+	s := openTest(t)
+	n, err := s.ImportLogger(ctx, path)
+	if err != nil || n != 3 {
+		t.Fatalf("ImportLogger = %d, %v; want the 3 rows of the live WAL database", n, err)
+	}
+	// The writer can keep writing after the import.
+	if _, err := writer.ExecContext(ctx, `INSERT INTO samples VALUES (1800000090, 0, 0, 2300, 0)`); err != nil {
+		t.Errorf("the logger could not write after the import: %v", err)
+	}
+}

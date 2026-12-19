@@ -282,6 +282,15 @@ func TestParseErrorsNameTheField(t *testing.T) {
 		{"empty training keyword", "calendar.training_keywords", []string{""}, "calendar.training_keywords[0]"},
 		{"empty person", "calendar.people", []string{"Persona1", " "}, "calendar.people[1]"},
 		{"zero tariff", "tariff_eur_per_kwh", 0, "tariff_eur_per_kwh"},
+		// Review R10: the edges of each range.
+		{"inlet equal to mix", "termometri.fallback_inlet_c", 38, "termometri.fallback_inlet_c"},
+		{"cutoff equal to ambient", "tank.cutoff_c", 18, "tank.cutoff_c: got 18"}, // its own error, not min_useful_c's mention
+		{"usable fraction just above one", "tank.usable_fraction", 1.005, "tank.usable_fraction"},
+		{"min useful equal to cutoff", "shower.min_useful_c", 90, "shower.min_useful_c"},
+		{"hour 24", "schedule.night.start", "24:00", "schedule.night.start"},
+		{"minute 60", "schedule.night.start", "12:60", "schedule.night.start"},
+		{"listen port 65536", "listen", "127.0.0.1:65536", "listen"},
+		{"empty day window", "schedule.day.end", "08:00", "schedule.day"},
 		{"unknown field", "modes", "dry-run", "modes"},
 		{"unknown nested field", "plug.port", 80, "port"},
 	}
@@ -293,6 +302,39 @@ func TestParseErrorsNameTheField(t *testing.T) {
 			}
 			if !strings.Contains(err.Error(), c.field) {
 				t.Errorf("error %q does not name field %q", err, c.field)
+			}
+		})
+	}
+}
+
+// TestParseAcceptsTheEdges (review R10): the closed ends of each range are valid.
+func TestParseAcceptsTheEdges(t *testing.T) {
+	cases := []struct {
+		name  string
+		path  string
+		value any
+		check func(Config) bool
+	}{
+		{"inlet zero", "termometri.fallback_inlet_c", 0, func(c Config) bool { return c.Termometri.FallbackInletC == 0 }},
+		{"usable fraction one", "tank.usable_fraction", 1, func(c Config) bool { return c.Tank.UsableFraction == 1 }},
+		{"min useful equal to mix", "shower.min_useful_c", 38, func(c Config) bool { return c.Shower.MinUsefulC == 38 }},
+		{"no hysteresis", "schedule.hysteresis_k", 0, func(c Config) bool { return c.Schedule.HysteresisK == 0 }},
+		{"no failsafe tolerance", "schedule.failsafe_tolerance_minutes", 0, func(c Config) bool { return c.Schedule.FailsafeTolerance == 0 }},
+		{"no preheat margin", "schedule.preheat_margin_minutes", 0, func(c Config) bool { return c.Schedule.PreheatMargin == 0 }},
+		{"listen port 1", "listen", "127.0.0.1:1", func(c Config) bool { return c.Listen == "127.0.0.1:1" }},
+		{"listen port 65535", "listen", "127.0.0.1:65535", func(c Config) bool { return c.Listen == "127.0.0.1:65535" }},
+		{"last minute of the day", "schedule.night.start", "23:59", func(c Config) bool { return c.Schedule.Night.Start == Clock{Hour: 23, Minute: 59} }},
+		{"midnight", "schedule.night.start", "00:00", func(c Config) bool { return c.Schedule.Night.Start == Clock{} }},
+		{"bare tilde is the home directory", "database", "~", func(c Config) bool { return c.Database == testHome }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg, err := parse(withField(t, c.path, c.value), testHome)
+			if err != nil {
+				t.Fatalf("rejected: %v", err)
+			}
+			if !c.check(cfg) {
+				t.Errorf("%s = %v not reflected in the config", c.path, c.value)
 			}
 		})
 	}

@@ -457,3 +457,42 @@ func TestLogError(t *testing.T) {
 		t.Errorf("errors rows = %d, want 2", n)
 	}
 }
+
+// TestEventBoundaries (review R9): an event that only touches the interval, ending exactly at
+// from or starting exactly at to, is outside it for queries, replacement and validation.
+func TestEventBoundaries(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	all := []Event{
+		{Title: "ends at from", Start: at(-30), End: at(0)},
+		{Title: "inside", Start: at(10), End: at(20)},
+		{Title: "starts at to", Start: at(60), End: at(90)},
+	}
+	if err := s.ReplaceEvents(ctx, at(-100), at(100), all); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Events(ctx, at(0), at(60))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if titles := eventTitles(got); !slices.Equal(titles, []string{"inside"}) {
+		t.Errorf("Events([0, 60)) = %v, want only the inside event", titles)
+	}
+
+	if err := s.ReplaceEvents(ctx, at(0), at(60), []Event{{Title: "new", Start: at(30), End: at(40)}}); err != nil {
+		t.Fatal(err)
+	}
+	got, err = s.Events(ctx, at(-100), at(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if titles := eventTitles(got); !slices.Equal(titles, []string{"ends at from", "new", "starts at to"}) {
+		t.Errorf("after replacing [0, 60): %v, want the touching events kept", titles)
+	}
+
+	for _, e := range []Event{all[0], all[2]} {
+		if err := s.ReplaceEvents(ctx, at(0), at(60), []Event{e}); err == nil {
+			t.Errorf("event %q only touches [0, 60): want a validation error", e.Title)
+		}
+	}
+}
