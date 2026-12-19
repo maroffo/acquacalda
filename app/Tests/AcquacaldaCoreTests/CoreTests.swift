@@ -207,3 +207,36 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
         try await client.push(CalendarUpdate(from: instant, events: Array(repeating: event, count: 600)))
     }
 }
+
+@Test func uncertainReserveInterruptsShortage() throws {
+    let uncertain = try Client.decode(Decision.self, from: Data("""
+        {"at":"\(stamp)","reason":"base","on":false,"stale":false,"showers":1,
+         "need":2,"need_reason":"base","uncertain":true,"uncertainty":"heating"}
+        """.utf8))
+    #expect(uncertain.indicator == .uncertain)
+    #expect(uncertain.uncertainty == "heating")
+    #expect(!uncertain.isShort)
+    #expect(try !decision().isUncertain)
+    var alerts = Alerts()
+    let short = try decision()
+    func poll(_ seconds: Double, _ d: Decision) -> [Alert] {
+        alerts.poll(online: true, decision: d, now: instant.addingTimeInterval(seconds))
+    }
+    #expect(poll(0, short).isEmpty)
+    #expect(poll(900, uncertain).isEmpty)
+    #expect(poll(1800, uncertain).isEmpty)
+    #expect(poll(1830, short).isEmpty)
+    #expect(poll(2730, short) == [.shortage])
+    #expect(poll(2760, uncertain).isEmpty)
+    #expect(poll(2790, short).isEmpty)
+    #expect(poll(3690, short).isEmpty)
+}
+
+@Test func staleTakesPrecedenceOverUncertainty() throws {
+    let d = try Client.decode(Decision.self, from: Data("""
+        {"at":"\(stamp)","reason":"base","on":false,"stale":true,"need":2,
+         "need_reason":"base","uncertain":true,"uncertainty":"off"}
+        """.utf8))
+    #expect(d.isUncertain)
+    #expect(d.indicator == .stale)
+}

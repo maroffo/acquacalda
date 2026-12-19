@@ -29,12 +29,15 @@ public struct Status: Decodable, Sendable {
 public struct Decision: Decodable, Sendable {
     public let at: Date
     public let on, stale: Bool
+    private let uncertain: Bool?
+    public let uncertainty: String?
+    public var isUncertain: Bool { uncertain ?? (uncertainty != nil) }
     public let reason, needReason: String
     public let need: Int
     public let showers, tankC, requiredC, inletC, targetC: Double?
 
     public var isShort: Bool {
-        need > 0 && (showers ?? .infinity) < Double(need)
+        !isUncertain && need > 0 && (showers ?? .infinity) < Double(need)
     }
 }
 
@@ -66,11 +69,12 @@ public struct Day: Decodable, Sendable, Identifiable {
     public let realKwh, realEur, shadowKwh, shadowEur, baselineKwh, savedKwh, savedEur: Double?
 }
 
-public enum Indicator: Sendable { case normal, stale, shortage }
+public enum Indicator: Sendable { case normal, stale, uncertain, shortage }
 
 extension Decision {
     public var indicator: Indicator {
         if stale { return .stale }
+        if isUncertain { return .uncertain }
         return isShort ? .shortage : .normal
     }
 }

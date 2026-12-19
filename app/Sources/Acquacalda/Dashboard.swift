@@ -30,7 +30,7 @@ struct Dashboard: View {
                 Text("Alcuni dati meteo non sono disponibili.").foregroundStyle(.secondary)
             }
             Divider()
-            heading("Serbatoio ombra", systemImage: "thermometer.medium")
+            heading("Serbatoio ombra · ricostruzione storica", systemImage: "thermometer.medium")
             trace("Temperatura", "°C", [Metric(name: "Stima", key: \.shadowTankC),
                                        Metric(name: "Richiesta", key: \.requiredC)], height: 148)
             HStack {

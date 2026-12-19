@@ -32,7 +32,11 @@ public struct Alerts: Sendable {
         if offline.triggered(!online, at: now, after: 300) { result.append(.offline) }
         let current = online ? decision : nil
         if stale.triggered(current?.stale, at: now, after: 0) { result.append(.stale) }
-        let short = current.flatMap { $0.stale ? nil : $0.isShort }
+        let short = current.flatMap { decision -> Bool? in
+            if decision.stale { return nil }
+            if decision.need == 0 { return false }
+            return decision.isUncertain ? nil : decision.isShort
+        }
         if shortage.triggered(short, at: now, after: 900) { result.append(.shortage) }
         return result
     }

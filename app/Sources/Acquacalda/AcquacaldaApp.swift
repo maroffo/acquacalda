@@ -17,6 +17,7 @@ struct AcquacaldaApp: App {
                 Text(monitor.decision?.tankC.map { "\(Int($0.rounded()))°" } ?? "··°")
                 if monitor.offline { Image(systemName: "wifi.slash") }
                 else if monitor.decision?.indicator == .stale { Image(systemName: "clock.badge.exclamationmark") }
+                else if monitor.decision?.indicator == .uncertain { Image(systemName: "questionmark.circle.fill") }
                 else if monitor.decision?.indicator == .shortage { Image(systemName: "exclamationmark.triangle.fill") }
             }
             .monospacedDigit()
@@ -79,20 +80,37 @@ private struct Controls: View {
         .frame(width: 320)
     }
 
+    private func uncertaintyMessage(_ reason: String?) -> String {
+        switch reason {
+        case "heating": "Ciclo in corso. Il prelievo sarà stimato allo stacco del termostato."
+        case "off": "Presa spenta. I prelievi possono passare inosservati."
+        default: "Letture incomplete. In attesa del prossimo stacco del termostato."
+        }
+    }
+
     @ViewBuilder private var summary: some View {
         if let status = monitor.status {
             if let d = monitor.decision {
+                Text("Stima corrente · serbatoio simulato").foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline) {
                     Text(d.tankC.map { "\(Int($0.rounded())) °C" } ?? "n.d.")
                         .font(.system(size: 30, weight: .medium, design: .rounded))
                     Spacer()
                     Text(d.on ? "Riscaldamento" : "In pausa").font(.headline)
                 }
-                Text("Motivo · \(d.reason)")
-                let ready = d.showers.map { $0.formatted(.number.precision(.fractionLength(1)).rounded(rule: .down)) } ?? "∞"
-                Text("Docce pronte \(ready) su \(d.need) · \(d.needReason)")
-                if d.stale { Label("Decisione non aggiornata", systemImage: "clock") }
-                if d.isShort { Label("Docce insufficienti", systemImage: "exclamationmark.triangle") }
+                if d.stale {
+                    Label("Decisione non aggiornata", systemImage: "clock")
+                } else if d.isUncertain {
+                    Label("Riserva incerta", systemImage: "questionmark.circle")
+                    Text(uncertaintyMessage(d.uncertainty))
+                        .font(.callout).fixedSize(horizontal: false, vertical: true)
+                    Text("Docce richieste \(d.need) · \(d.needReason)")
+                } else {
+                    Text("Motivo · \(d.reason)")
+                    let ready = d.showers.map { $0.formatted(.number.precision(.fractionLength(1)).rounded(rule: .down)) } ?? "∞"
+                    Text("Docce pronte \(ready) su \(d.need) · \(d.needReason)")
+                    if d.isShort { Label("Docce insufficienti", systemImage: "exclamationmark.triangle") }
+                }
             } else {
                 Text(status.evaluation?.message ?? "Stima in preparazione")
             }
