@@ -133,7 +133,7 @@ func writeConfig(t *testing.T, dir, dbPath, termometriPath string) string {
   "database": %q,
   "plug": {"host": "plug.invalid", "keychain_service": "acquacalda-e2e-not-in-keychain", "poll_seconds": 30, "timeout_seconds": 5},
   "termometri": {"database": %q, "outdoor_sensor_id": %q, "fallback_inlet_c": 5},
-  "tank": {"liters": 80, "heater_w": 1240, "cutoff_c": 90, "ambient_c": 18, "loss_w_at_cutoff": 60, "usable_fraction": 0.85},
+  "tank": {"liters": 80, "heater_w": 1240, "cutoff_c": 90, "ambient_c": 18, "loss_w_at_cutoff": 60, "usable_fraction": 0.85, "thermostat_band_k": 3},
   "shower": {"liters": 65, "mix_c": 38, "min_useful_c": 40, "base_count": 2},
   "schedule": {
     "night": {"start": "23:00", "end": "06:00"},
@@ -257,6 +257,7 @@ func TestReplayText(t *testing.T) {
 		"Prelievi stimati: 3",
 		"Energia vera (misurata dalla presa, per verificare il modello): ",
 		"Sempre acceso simulato (stesso modello, stessi prelievi): ",
+		"Banda del termostato: configurata 3,0 K, stimata dai cicli di sole dispersioni ",
 		"Errore del modello (energia vera meno sempre acceso simulato, a parità di serbatoio finale): ",
 		"Frazione utile 0,85 (configurata):",
 		"serbatoio alla fine: ombra ",

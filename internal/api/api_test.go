@@ -38,7 +38,7 @@ func testConfig() config.Config {
 		Mode:       config.ModeDryRun,
 		Listen:     "127.0.0.1:8765",
 		Termometri: config.Termometri{OutdoorSensorID: "outdoor-test", FallbackInletC: 5},
-		Tank:       config.Tank{Liters: 80, HeaterW: 1240, CutoffC: 90, AmbientC: 18, LossWAtCutoff: 60, UsableFraction: 0.85},
+		Tank:       config.Tank{Liters: 80, HeaterW: 1240, CutoffC: 90, AmbientC: 18, LossWAtCutoff: 60, UsableFraction: 0.85, ThermostatBandK: 3},
 		Shower:     config.Shower{Liters: 65, MixC: 38, MinUsefulC: 40, BaseCount: 2},
 		Schedule: config.Schedule{
 			Night: config.Window{Start: config.Clock{Hour: 23}, End: config.Clock{Hour: 6}},

@@ -29,8 +29,12 @@ type Inputs struct {
 	Manual     []schedule.Interval // manual switch-ons, each lasting its interval
 	Gaps       []schedule.Interval // periods in which the draws were not seen one by one; reported as they overlap the run
 	// AlwaysOn commands the heater on at every step, whatever the policy decides: the water
-	// heater left on, as during the dry run. The thermostat still caps the tank at the cutoff.
-	AlwaysOn bool
+	// heater left on, as during the dry run. The heater then follows its own thermostat: after
+	// a cutoff it stays off until the tank has cooled ThermostatBandK below the cutoff, then
+	// heats back to the cutoff. A run starting at the cutoff starts just after a cutoff.
+	// ThermostatBandK is used only with AlwaysOn; zero tops the tank up at every step.
+	AlwaysOn        bool
+	ThermostatBandK float64
 }
 
 // ColdShower is a draw that found less usable heat in the shadow tank than it took.
@@ -91,6 +95,7 @@ func Simulate(p policy.Params, in Inputs) Report {
 		lastCutoff = in.Start
 	}
 	commanded := false
+	resting := false // after a cutoff the thermostat waits for the band; at the cutoff, the first step cuts
 	var onHours float64
 	var deficit time.Duration
 	nextPoint := in.Start
@@ -105,8 +110,11 @@ func Simulate(p policy.Params, in Inputs) Report {
 			LastCutoff:      lastCutoff,
 			Inputs:          in.Schedule,
 		})
+		heating := d.On
 		if in.AlwaysOn {
 			d.On = true
+			resting = resting && temp > tk.CutoffC-in.ThermostatBandK
+			heating = !resting
 		}
 		commanded = d.On
 
@@ -118,12 +126,13 @@ func Simulate(p policy.Params, in Inputs) Report {
 			deficit += dt
 		}
 
-		if d.On && tk.HeaterW > 0 {
+		if heating && tk.HeaterW > 0 {
 			heat := tk.HeatWh(temp, tk.HeaterW, dt)
 			r.EnergyWh += heat
 			onHours += heat / tk.HeaterW
 			if heat < tk.HeaterW*dt.Hours() {
 				lastCutoff = t.Add(dt) // the thermostat stopped the heater during this step
+				resting = true
 			}
 			temp = tk.Step(temp, tk.HeaterW, dt)
 		} else {

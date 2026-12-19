@@ -75,6 +75,9 @@ type Tank struct {
 	AmbientC       float64 `json:"ambient_c"`
 	LossWAtCutoff  float64 `json:"loss_w_at_cutoff"`
 	UsableFraction float64 `json:"usable_fraction"`
+	// ThermostatBandK is how far below the cutoff the heater's own thermostat lets the tank
+	// cool before heating again, when the plug is left on.
+	ThermostatBandK float64 `json:"thermostat_band_k"`
 }
 
 // Shower describes one shower and how many must be ready by default.
@@ -247,6 +250,9 @@ func parse(data []byte, home string) (Config, error) {
 	v.positive("tank.loss_w_at_cutoff", f.Tank.LossWAtCutoff)
 	if f.Tank.UsableFraction <= 0 || f.Tank.UsableFraction > 1 {
 		v.failf("tank.usable_fraction", "got %g, want above 0 and at most 1", f.Tank.UsableFraction)
+	}
+	if band := f.Tank.ThermostatBandK; band <= 0 || band >= f.Tank.CutoffC-f.Shower.MixC {
+		v.failf("tank.thermostat_band_k", "got %g, want above 0 and below tank.cutoff_c - shower.mix_c (%g)", band, f.Tank.CutoffC-f.Shower.MixC)
 	}
 
 	v.positive("shower.liters", f.Shower.Liters)

@@ -33,7 +33,7 @@ func writeConfig(t *testing.T, dir string, mode config.Mode) (cfgPath, dbPath st
   "database": %q,
   "plug": {"host": "plug.invalid", "keychain_service": "acquacalda-test-not-in-keychain", "poll_seconds": 30, "timeout_seconds": 5},
   "termometri": {"database": %q, "outdoor_sensor_id": "outdoor-test", "fallback_inlet_c": 10},
-  "tank": {"liters": 80, "heater_w": 1240, "cutoff_c": 90, "ambient_c": 18, "loss_w_at_cutoff": 60, "usable_fraction": 0.85},
+  "tank": {"liters": 80, "heater_w": 1240, "cutoff_c": 90, "ambient_c": 18, "loss_w_at_cutoff": 60, "usable_fraction": 0.85, "thermostat_band_k": 3},
   "shower": {"liters": 65, "mix_c": 38, "min_useful_c": 40, "base_count": 2},
   "schedule": {
     "night": {"start": "23:00", "end": "06:00"},

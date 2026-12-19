@@ -167,6 +167,7 @@ func writeReport(w io.Writer, res engine.Result, loc *time.Location) error {
 	b := res.Baseline
 	p.f("Sempre acceso simulato (stesso modello, stessi prelievi): %s kWh, %s €, serbatoio alla fine %s °C\n",
 		num(b.KWh, 2), num(b.EUR, 2), num(b.FinalC, 1))
+	p.f("%s\n", bandLine(res.ThermostatBand))
 	modelError := ""
 	if b.ModelErrorPercent != nil {
 		modelError = " (" + signed(*b.ModelErrorPercent, 1) + "%)"
@@ -236,6 +237,19 @@ func shortWhen(t time.Time, loc *time.Location) string {
 // num formats x with the given decimals and the decimal comma.
 func num(x float64, decimals int) string {
 	return strings.Replace(strconv.FormatFloat(x, 'f', decimals, 64), ".", ",", 1)
+}
+
+// bandLine reports the thermostat band the baseline uses and the one measured in the data.
+func bandLine(b engine.ThermostatBand) string {
+	line := "Banda del termostato: configurata " + num(b.ConfiguredK, 1) + " K, "
+	if b.EstimatedK == nil {
+		return line + "nessun ciclo di sole dispersioni per stimarla"
+	}
+	cycles := strconv.Itoa(b.Cycles) + " cicli"
+	if b.Cycles == 1 {
+		cycles = "1 ciclo"
+	}
+	return line + "stimata dai cicli di sole dispersioni " + num(*b.EstimatedK, 1) + " K (" + cycles + ")"
 }
 
 // signed is num with an explicit sign; a value that rounds to zero carries none.

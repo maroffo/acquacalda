@@ -33,7 +33,8 @@ func hm(day, h, m int) time.Time {
 	return monday.AddDate(0, 0, day).Add(time.Duration(h)*time.Hour + time.Duration(m)*time.Minute)
 }
 
-// testConfig: night 23:00-06:00, day 08:00-16:20 on weekdays, two showers otherwise.
+// testConfig: night 23:00-06:00, day 08:00-16:20 on weekdays, two showers otherwise; the
+// thermostat band is synth.Default's 3 K.
 func testConfig() config.Config {
 	return config.Config{
 		Mode:     config.ModeDryRun,
@@ -43,7 +44,7 @@ func testConfig() config.Config {
 		Termometri: config.Termometri{
 			Database: "/nonexistent/history.sqlite", OutdoorSensorID: "outdoor-test", FallbackInletC: 5,
 		},
-		Tank:   config.Tank{Liters: 80, HeaterW: 1240, CutoffC: 90, AmbientC: 18, LossWAtCutoff: 60, UsableFraction: 0.85},
+		Tank:   config.Tank{Liters: 80, HeaterW: 1240, CutoffC: 90, AmbientC: 18, LossWAtCutoff: 60, UsableFraction: 0.85, ThermostatBandK: 3},
 		Shower: config.Shower{Liters: 65, MixC: 38, MinUsefulC: 40, BaseCount: 2},
 		Schedule: config.Schedule{
 			Night: config.Window{Start: config.Clock{Hour: 23}, End: config.Clock{Hour: 6}},
@@ -298,7 +299,7 @@ func TestEvaluateTwoDays(t *testing.T) {
 	if len(res.Shadows) != 3 {
 		t.Fatalf("got %d shadows, want 3", len(res.Shadows))
 	}
-	// The synthetic tank follows the model, with a 3 K thermostat band the model lacks. The
+	// The synthetic tank follows the model, and the baseline models its 3 K thermostat band. The
 	// inference charges every draw with the losses at the cutoff, while the tank is colder after
 	// it: the inferred draws come out a little short, and that shortfall is the model error.
 	var planned, inferred float64
@@ -307,8 +308,8 @@ func TestEvaluateTwoDays(t *testing.T) {
 		inferred += res.Draws[i].KWh
 	}
 	b := res.Baseline
-	if b.KWh <= 0 || b.FinalC < 89.9 || math.Abs(b.EUR-b.KWh*0.30) > 1e-9 {
-		t.Errorf("baseline %+v, want a full simulated tank", b)
+	if b.KWh <= 0 || b.FinalC < 90-3-0.02 || b.FinalC > 90 || math.Abs(b.EUR-b.KWh*0.30) > 1e-9 {
+		t.Errorf("baseline %+v, want a simulated tank within its 3 K band below the cutoff", b)
 	}
 	if short := planned - inferred; short <= 0 || math.Abs(b.ModelErrorKWh-short) > 0.05 {
 		t.Errorf("model error %.3f kWh, want the draws' shortfall %.3f kWh within 0.05", b.ModelErrorKWh, short)
@@ -556,18 +557,16 @@ func TestSavingsAtEqualEndState(t *testing.T) {
 		t.Fatalf("real energy %.2f kWh, want over 1 kWh of losses in a day", res.Real.KWh)
 	}
 
-	// Losses avoided: the simulated always-on tank stays at the cutoff, the shadow tank follows
-	// its timeline (a 5-minute sum of the same Newton losses: hence the small tolerance).
-	k := Params(testConfig(), time.UTC).Tank.LossCoeffWPerK()
-	var avoidedWh float64
-	for _, p := range res.Timeline {
-		avoidedWh += k * (90 - p.TankC) * (5 * time.Minute).Hours()
-	}
-	t.Logf("baseline %.3f kWh, raw saving %.3f kWh, at equal end state %.3f kWh, avoided losses %.3f kWh, model error %.3f kWh",
-		res.Baseline.KWh, res.Baseline.KWh-sh.KWh, sh.SavedKWh, avoidedWh/1000, res.Baseline.ModelErrorKWh)
-	if math.Abs(sh.SavedKWh-avoidedWh/1000) > 0.01 {
-		t.Errorf("saving at equal end state %.3f kWh, want the avoided losses %.3f kWh (raw saving was %.2f kWh)",
-			sh.SavedKWh, avoidedWh/1000, res.Baseline.KWh-sh.KWh)
+	// Review T2: the ground truth comes from the synthetic data, whose tank swings in its 3 K
+	// band: the metered energy against the shadow brought to the real end temperature. The
+	// baseline models the same band, so the two agree within a few watt-hours.
+	c := Params(testConfig(), time.UTC).Tank.CapacityWhPerK()
+	truth := res.Real.KWh - (sh.KWh + c*(res.RealEndC-sh.FinalC)/1000)
+	t.Logf("baseline %.3f kWh, raw saving %.3f kWh, at equal end state %.3f kWh, ground truth %.3f kWh, model error %.3f kWh",
+		res.Baseline.KWh, res.Baseline.KWh-sh.KWh, sh.SavedKWh, truth, res.Baseline.ModelErrorKWh)
+	if math.Abs(sh.SavedKWh-truth) > 0.01 {
+		t.Errorf("saving at equal end state %.3f kWh, want the ground truth %.3f kWh (raw saving was %.2f kWh)",
+			sh.SavedKWh, truth, res.Baseline.KWh-sh.KWh)
 	}
 	if sh.SavedKWh <= 0 || sh.SavedKWh > 0.25*res.Baseline.KWh {
 		t.Errorf("saving at equal end state %.3f kWh of %.3f, want a small positive share", sh.SavedKWh, res.Baseline.KWh)
@@ -1035,6 +1034,121 @@ func TestSavingsRobustToLossMismatch(t *testing.T) {
 		if math.Abs(x.saving) > 0.1 || math.Abs(x.saving) >= x.modelError {
 			t.Errorf("%.0f W: saving moved by %.3f kWh, want at most 0.1 and less than the model error (%.3f)", x.w, x.saving, x.modelError)
 		}
+	}
+}
+
+// bandScenario: two days of an always-on heater whose thermostat restarts restartK below the
+// cutoff, with draws small enough that inferring them adds no visible error.
+func bandScenario(restartK float64) synth.Scenario {
+	sc := synth.Default(monday, monday.AddDate(0, 0, 2))
+	sc.RestartK = restartK
+	sc.Draws = []cycles.Draw{
+		{At: hm(0, 7, 0), EnergyWh: 1500},
+		{At: hm(0, 19, 30), EnergyWh: 1500},
+		{At: hm(1, 7, 30), EnergyWh: 1200},
+	}
+	return sc
+}
+
+// TestBaselineThermostatBand (review T1): the real heater, left on, restarts only once the tank
+// has cooled by its thermostat band, so it loses less than a tank held at the cutoff. The
+// ground truth is the metered energy against the shadow at the real end temperature; it differs
+// from the saving by the model error. With the configured band matching the data, that error is
+// only the draws the inference misses (see TestEvaluateTwoDays), within 0.01 kWh. With a wrong
+// band the model error moves by about the losses of half the band difference over the hours
+// simulated; the test asks at least half of that, in the right direction.
+func TestBaselineThermostatBand(t *testing.T) {
+	t.Parallel()
+	run := func(dataBandK, configBandK float64) (Result, Shadow) {
+		st := openStore(t)
+		insert(t, st, bandScenario(dataBandK).Samples())
+		d := deps(st, constOutdoor(monday.Add(-3*time.Hour), monday.AddDate(0, 0, 3), 10))
+		d.Config.Tank.ThermostatBandK = configBandK
+		res, err := Evaluate(t.Context(), d, monday, monday.AddDate(0, 0, 2), time.Time{}, nil)
+		if err != nil || !res.EnoughData || res.Approximate || res.EndStateApproximate {
+			t.Fatalf("Evaluate: %v, %+v; want enough clean data", err, res)
+		}
+		for _, sh := range res.Shadows {
+			if sh.Primary {
+				return res, sh
+			}
+		}
+		t.Fatal("no primary shadow")
+		return res, Shadow{}
+	}
+	c := Params(testConfig(), time.UTC).Tank.CapacityWhPerK()
+	truth := func(res Result, sh Shadow) float64 {
+		return res.Real.KWh - (sh.KWh + c*(res.RealEndC-sh.FinalC)/1000)
+	}
+
+	matched, sh := run(2.5, 2.5)
+	var short float64
+	for i, want := range bandScenario(2.5).Draws {
+		short += want.EnergyWh/1000 - matched.Draws[i].KWh
+	}
+	t.Logf("matched: saving %.3f kWh, ground truth %.3f kWh, draws short by %.4f kWh, model error %+.4f kWh, band %+v",
+		sh.SavedKWh, truth(matched, sh), short, matched.Baseline.ModelErrorKWh, matched.ThermostatBand)
+	if len(matched.Draws) != 3 || sh.SavedKWh <= 0.2 || math.Abs(truth(matched, sh)-sh.SavedKWh-short) > 0.01 {
+		t.Errorf("saving %.3f kWh, want a real saving within 0.01 kWh of the ground truth %.3f less the draws' shortfall %.4f",
+			sh.SavedKWh, truth(matched, sh), short)
+	}
+	if b := matched.ThermostatBand; b.ConfiguredK != 2.5 || b.EstimatedK == nil || math.Abs(*b.EstimatedK-2.5) > 0.1 || b.Cycles < 5 {
+		t.Errorf("thermostat band %+v, want configured 2.5 K and about 2.5 K estimated from at least 5 standby cycles", b)
+	}
+
+	hours := matched.End.Sub(matched.Start).Hours()
+	k := Params(testConfig(), time.UTC).Tank.LossCoeffWPerK()
+	for _, configBandK := range []float64{0.5, 6} {
+		res, sh := run(2.5, configBandK)
+		moved := res.Baseline.ModelErrorKWh - matched.Baseline.ModelErrorKWh
+		t.Logf("configured %.1f K: saving %.3f kWh, ground truth %.3f kWh, model error %+.4f kWh (moved %+.4f)",
+			configBandK, sh.SavedKWh, truth(res, sh), res.Baseline.ModelErrorKWh, moved)
+		// A smaller configured band keeps the simulated tank warmer: it loses more than the real
+		// one, so the model error (real minus simulated) goes down, and up for a larger band.
+		want := 0.5 * k * (configBandK - 2.5) / 2 * hours / 1000
+		if math.Copysign(1, moved) != math.Copysign(1, want) || math.Abs(moved) < math.Abs(want) {
+			t.Errorf("configured %.1f K on a 2.5 K heater: model error moved by %+.4f kWh, want at least %+.4f", configBandK, moved, want)
+		}
+		if b := res.ThermostatBand; b.ConfiguredK != configBandK || b.EstimatedK == nil || math.Abs(*b.EstimatedK-2.5) > 0.1 {
+			t.Errorf("thermostat band %+v, want configured %.1f K and the data's 2.5 K estimated", b, configBandK)
+		}
+	}
+}
+
+// TestEstimateBand: only cycles that refill the standby losses after a cutoff count: each one
+// put back the band plus the losses while heating. The median resists the odd cycle.
+func TestEstimateBand(t *testing.T) {
+	t.Parallel()
+	const capacity, lossW = 100.0, 60.0
+	at := func(min int) time.Time { return monday.Add(time.Duration(min) * time.Minute) }
+	// A standby cycle of 10 minutes for a band of k kelvin: k*100 Wh plus 10 Wh of losses.
+	standby := func(from int, k float64) cycles.Cycle {
+		return cycles.Cycle{Start: at(from), End: at(from + 10), EnergyWh: k*capacity + 10, EndedByCutoff: true}
+	}
+	cs := []cycles.Cycle{
+		standby(0, 9), // the first cycle: the tank state before it is unknown
+		standby(200, 2),
+		standby(400, 9), // a draw was inferred from it
+		{Start: at(600), End: at(610), EnergyWh: 900, EndedByCutoff: false}, // stopped by the plug
+		standby(800, 9), // after a cycle that did not end at the cutoff
+		standby(1000, 3),
+		{Start: at(1200), End: at(1210), EnergyWh: 210, EndedByCutoff: true, HasGap: true},
+		{Start: at(1400), End: at(1410), EnergyWh: 210, EndedByCutoff: true, GapBefore: true},
+		standby(1600, 2.5),
+		standby(1800, 9), // inside a gap
+		standby(2000, 2.75),
+	}
+	draws := []cycles.Draw{{At: at(398), EnergyWh: 500, Cycle: 2}}
+	gaps := []schedule.Interval{{Start: at(1790), End: at(1815)}}
+	b := estimateBand(cs, draws, gaps, lossW, capacity)
+	if b.Cycles != 4 || b.EstimatedK == nil || math.Abs(*b.EstimatedK-2.625) > 1e-9 {
+		t.Errorf("estimate %+v, want the median 2.625 K of the 4 standby cycles (2, 3, 2.5, 2.75)", b)
+	}
+	if b := estimateBand(cs[:1], nil, nil, lossW, capacity); b.Cycles != 0 || b.EstimatedK != nil {
+		t.Errorf("estimate %+v, want none without standby cycles", b)
+	}
+	if b := estimateBand(cs[:3], nil, nil, lossW, capacity); b.Cycles != 2 || b.EstimatedK == nil || math.Abs(*b.EstimatedK-5.5) > 1e-9 {
+		t.Errorf("estimate %+v, want the mean of an even pair (2 and 9 K: 5.5)", b)
 	}
 }
 

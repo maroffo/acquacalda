@@ -19,7 +19,7 @@ const validJSON = `{
   "database": "~/Library/Application Support/acquacalda/acquacalda.sqlite",
   "plug": {"host": "plug.local", "keychain_service": "meross-local-key", "poll_seconds": 30, "timeout_seconds": 8},
   "termometri": {"database": "~/Library/Application Support/Termometri/history.sqlite", "outdoor_sensor_id": "00000000-0000-0000-0000-000000000000", "fallback_inlet_c": 5},
-  "tank": {"liters": 80, "heater_w": 1240, "cutoff_c": 90, "ambient_c": 18, "loss_w_at_cutoff": 60, "usable_fraction": 0.85},
+  "tank": {"liters": 80, "heater_w": 1240, "cutoff_c": 90, "ambient_c": 18, "loss_w_at_cutoff": 60, "usable_fraction": 0.85, "thermostat_band_k": 2.5},
   "shower": {"liters": 65, "mix_c": 38, "min_useful_c": 40, "base_count": 2},
   "schedule": {
     "night": {"start": "23:00", "end": "06:00"},
@@ -98,6 +98,7 @@ func TestParseValid(t *testing.T) {
 		{"tank.ambient_c", cfg.Tank.AmbientC, 18.0},
 		{"tank.loss_w_at_cutoff", cfg.Tank.LossWAtCutoff, 60.0},
 		{"tank.usable_fraction", cfg.Tank.UsableFraction, 0.85},
+		{"tank.thermostat_band_k", cfg.Tank.ThermostatBandK, 2.5},
 		{"shower.liters", cfg.Shower.Liters, 65.0},
 		{"shower.mix_c", cfg.Shower.MixC, 38.0},
 		{"shower.min_useful_c", cfg.Shower.MinUsefulC, 40.0},
@@ -258,6 +259,8 @@ func TestParseErrorsNameTheField(t *testing.T) {
 		{"zero loss", "tank.loss_w_at_cutoff", 0, "tank.loss_w_at_cutoff"},
 		{"usable fraction above one", "tank.usable_fraction", 1.5, "tank.usable_fraction"},
 		{"usable fraction zero", "tank.usable_fraction", 0, "tank.usable_fraction"},
+		{"missing thermostat band", "tank.thermostat_band_k", deleteField, "tank.thermostat_band_k"},
+		{"negative thermostat band", "tank.thermostat_band_k", -1, "tank.thermostat_band_k"},
 		{"zero shower liters", "shower.liters", 0, "shower.liters"},
 		{"zero mix", "shower.mix_c", 0, "shower.mix_c"},
 		{"min useful below mix", "shower.min_useful_c", 30, "shower.min_useful_c"},
@@ -291,6 +294,8 @@ func TestParseErrorsNameTheField(t *testing.T) {
 		{"minute 60", "schedule.night.start", "12:60", "schedule.night.start"},
 		{"listen port 65536", "listen", "127.0.0.1:65536", "listen"},
 		{"empty day window", "schedule.day.end", "08:00", "schedule.day"},
+		{"zero thermostat band", "tank.thermostat_band_k", 0, "tank.thermostat_band_k"},
+		{"thermostat band down to the mix", "tank.thermostat_band_k", 52, "tank.thermostat_band_k"},
 		{"unknown field", "modes", "dry-run", "modes"},
 		{"unknown nested field", "plug.port", 80, "port"},
 	}
@@ -317,6 +322,8 @@ func TestParseAcceptsTheEdges(t *testing.T) {
 	}{
 		{"inlet zero", "termometri.fallback_inlet_c", 0, func(c Config) bool { return c.Termometri.FallbackInletC == 0 }},
 		{"usable fraction one", "tank.usable_fraction", 1, func(c Config) bool { return c.Tank.UsableFraction == 1 }},
+		{"thermostat band just above the mix", "tank.thermostat_band_k", 51.9, func(c Config) bool { return c.Tank.ThermostatBandK == 51.9 }},
+		{"small thermostat band", "tank.thermostat_band_k", 0.1, func(c Config) bool { return c.Tank.ThermostatBandK == 0.1 }},
 		{"min useful equal to mix", "shower.min_useful_c", 38, func(c Config) bool { return c.Shower.MinUsefulC == 38 }},
 		{"no hysteresis", "schedule.hysteresis_k", 0, func(c Config) bool { return c.Schedule.HysteresisK == 0 }},
 		{"no failsafe tolerance", "schedule.failsafe_tolerance_minutes", 0, func(c Config) bool { return c.Schedule.FailsafeTolerance == 0 }},

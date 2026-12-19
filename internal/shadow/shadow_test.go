@@ -438,6 +438,73 @@ func TestAlwaysOn(t *testing.T) {
 	}
 }
 
+// TestAlwaysOnThermostatBand (review T1): left on, the heater follows its own thermostat. After
+// a cutoff it waits until the tank is ThermostatBandK below the cutoff, so the tank swings in
+// the band and loses less than one held at the cutoff.
+func TestAlwaysOnThermostatBand(t *testing.T) {
+	loc := rome(t)
+	start := time.Date(2026, 12, 22, 0, 0, 0, 0, loc)
+	run := func(p policy.Params, hours int, band float64, draws ...cycles.Draw) Report {
+		end := start.Add(time.Duration(hours) * time.Hour)
+		return Simulate(p, Inputs{
+			Start: start, End: end, Step: time.Minute, InitialC: 90, Inlet: constInlet(15),
+			Draws: draws, Schedule: vacation(start, end), AlwaysOn: true, ThermostatBandK: band,
+		})
+	}
+
+	t.Run("standby swings in the band", func(t *testing.T) {
+		p := testParams(loc)
+		// 2.5 K at about 0.64 K/h: no heating for the first three hours.
+		if r := run(p, 3, 2.5); r.EnergyWh != 0 || r.FinalC >= 90 || r.FinalC <= 87.5 {
+			t.Errorf("first 3 h: EnergyWh %.3f, FinalC %.3f; want no heating and a tank between 87.5 and 90 °C", r.EnergyWh, r.FinalC)
+		}
+		r := run(p, 24, 2.5)
+		lo, hi := 90.0, 0.0
+		k := p.Tank.LossCoeffWPerK()
+		var lossWh float64
+		for _, pt := range r.Timeline {
+			lo, hi = min(lo, pt.TankC), max(hi, pt.TankC)
+			lossWh += k * (pt.TankC - p.Tank.AmbientC) * (5 * time.Minute).Hours()
+		}
+		// One step of cooling (about 0.011 K) past the band before the thermostat sees it.
+		if lo < 87.5-0.02 || lo > 87.6 || hi > 90 {
+			t.Errorf("tank between %.3f and %.3f °C, want it to swing from about 87.5 up to 90", lo, hi)
+		}
+		// At equal end state the heater put back the losses of a tank in the band (the 5-minute
+		// sum is close to the model's per-minute losses), less than a tank held at 90 °C loses.
+		atEnd := r.EnergyWh + p.Tank.CapacityWhPerK()*(90-r.FinalC)
+		if math.Abs(atEnd-lossWh) > 2 {
+			t.Errorf("energy at equal end state %.1f Wh, want the band's losses %.1f Wh", atEnd, lossWh)
+		}
+		if held := run(p, 24, 0); held.EnergyWh+p.Tank.CapacityWhPerK()*(90-held.FinalC) < atEnd+15 {
+			t.Errorf("a tank held at the cutoff used %.1f Wh, want at least 15 Wh more than the band's %.1f Wh", held.EnergyWh, atEnd)
+		}
+	})
+
+	t.Run("a draw within the band waits, a deeper one restarts", func(t *testing.T) {
+		p := testParams(loc)
+		p.Tank.LossWAtCutoff = 0
+		c := p.Tank.CapacityWhPerK()
+		small := cycles.Draw{At: start.Add(10 * time.Minute), EnergyWh: 1 * c}
+		if r := run(p, 2, 2.5, small); r.EnergyWh != 0 || math.Abs(r.FinalC-89) > 1e-9 {
+			t.Errorf("1 K draw: EnergyWh %.3f, FinalC %.3f; want no heating and 89 °C", r.EnergyWh, r.FinalC)
+		}
+		more := cycles.Draw{At: start.Add(60 * time.Minute), EnergyWh: 2 * c}
+		r := run(p, 2, 2.5, small, more)
+		if math.Abs(r.EnergyWh-3*c) > 1e-6 || math.Abs(r.FinalC-90) > 1e-9 {
+			t.Errorf("1 K then 2 K: EnergyWh %.3f, FinalC %.3f; want %.3f Wh back and 90 °C", r.EnergyWh, r.FinalC, 3*c)
+		}
+		if !r.LastCutoff.After(more.At) {
+			t.Errorf("last cutoff %v, want after the second draw at %v", r.LastCutoff, more.At)
+		}
+		// Exactly at the bottom of the band the thermostat restarts (2 K: exact in floating point).
+		edge := cycles.Draw{At: start.Add(10 * time.Minute), EnergyWh: 2 * c}
+		if r := run(p, 2, 2, edge); math.Abs(r.EnergyWh-2*c) > 1e-6 || math.Abs(r.FinalC-90) > 1e-9 {
+			t.Errorf("2 K draw with a 2 K band: EnergyWh %.3f, FinalC %.3f; want %.3f Wh back and 90 °C", r.EnergyWh, r.FinalC, 2*c)
+		}
+	})
+}
+
 // TestHysteresisBand (review R1): from a cold tank the shadow heats past the required
 // temperature up to the hysteresis band, because it feeds its last command back to the policy.
 func TestHysteresisBand(t *testing.T) {

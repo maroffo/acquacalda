@@ -62,6 +62,7 @@ Tabella in sola aggiunta: per cambiare una decisione si aggiunge una riga che la
 | 31 | Prelievi nelle lacune (discrezione) | Una lacuna chiusa da uno stacco diventa un solo prelievo, pari all'energia misurata meno le dispersioni, messo all'inizio della lacuna (caso peggiore per il serbatoio ombra); qualsiasi lacuna nel periodo simulato rende il confronto approssimato. Sostituisce la 24 per le lacune chiuse | Il totale prelevato è noto, solo i tempi no: scartarlo gonfiava il risparmio | Le docce fredde stimate nelle lacune lunghe risultano troppe |
 | 32 | Decisione su dati vecchi (discrezione) | Se l'ultima lettura della presa è più vecchia di 3 intervalli di lettura, il serbatoio ombra viene raffreddato fino ad adesso, la decisione è segnata come vecchia e non viene salvata | Una decisione su uno stato vecchio non va confusa con una nuova; in fase 3 comanderebbe la presa | - |
 | 33 | Termine di paragone del risparmio (discrezione) | Il risparmio si misura contro lo scaldabagno sempre acceso simulato con lo stesso modello e gli stessi prelievi; il consumo vero resta come controllo e la differenza è l'errore del modello | Con le dispersioni vere diverse da quelle del modello (54-73 W contro 60), la differenza finiva contata come risparmio | - |
+| 34 | Banda del termostato | Lo scaldabagno sempre acceso simulato riparte solo quando il serbatoio scende della banda del termostato (`tank.thermostat_band_k`); il rapporto mostra anche la banda stimata dai cicli di sole dispersioni. Valore vero in configurazione: quello stimato dai dati (2,0 K su 9 cicli al 19/12) | Senza banda la simulazione stava sempre a 90 °C, esagerava le dispersioni del termine di paragone e gonfiava il risparmio di circa il 4% | La stima cambia con più dati |
 
 ## Architettura (fase 1)
 
@@ -154,6 +155,7 @@ finisce con lo stacco restituisce i prelievi più le dispersioni dall'ultimo sta
 - [x] 9. (19/12: 1 critico, 18 importanti, 21 minori; corretti tutti tranne 3 minori rimandati in tech-debt) Primo giro di revisione: correggere i problemi critici e importanti (dipendenze, privacy, lacune nel risparmio, decisione su dati vecchi, documentazione).
 - [x] 10. (19/12: ramo ridotto a un solo commit, controllo su `git log -p` pulito) Prima del primo push: riscrivere la storia del ramo (unire i commit) perché il primo commit contiene un valore della configurazione vera in un test. Controllo: `git log -p` non deve contenere orari dei timer veri né la tabella con date e orari delle misure.
 - [x] 9b. (19/12: secondo giro, 0 critici, 6 importanti, 14 minori, tutti corretti) Revisione delle parti non coperte e dei riferimenti rimasti indietro; risparmio misurato contro lo scaldabagno sempre acceso simulato: 1,13 kWh su 47,6 ore (13,7%), errore del modello sui dati veri -0,4%.
+- [x] 9c. (19/12: terzo giro mirato chiesto da Max, 1 importante e 1 minore, corretti) Banda del termostato nel termine di paragone; con 2,0 K errore del modello circa 0, risparmio circa 13,7%.
 - [ ] 11. Pubblicazione su GitHub e pull request: solo dopo il via di Max (repo pubblico).
 - [ ] 12. Rifare il secondo parere indipendente quando Docker funziona.
 - [ ] 13. Installare l'agente launchd in dry run: solo dopo il via di Max.
@@ -178,7 +180,7 @@ Prossima azione: chiedere a Max (punti 11 e 13: pubblicazione e installazione in
 |---|---|
 | Giri di correzione (revisione e prova con Max) | 5, poi si chiede a Max |
 | Agenti che scrivono in parallelo | 3 |
-| Agenti in tutta la fase 1 | 12 |
+| Agenti in tutta la fase 1 | 14 (alzato da 12 il 19/12: Max ha chiesto un terzo giro di revisione mirato sulle correzioni del secondo) |
 | Prova minima per chiudere | `make check` e il test end-to-end verdi dopo l'ultima modifica |
 
 ## Surprises & Discoveries

@@ -96,10 +96,12 @@ type Result struct {
 	EndStateApproximate bool    `json:"end_state_approximate"`
 	// Baseline is what the savings are measured against: the water heater left always on,
 	// simulated with the same model and the same draws as the shadows.
-	Baseline Baseline  `json:"baseline"`
-	Shadows  []Shadow  `json:"shadows"`
-	Timeline []Point   `json:"timeline"` // of the primary shadow
-	Decision *Decision `json:"decision"`
+	Baseline Baseline `json:"baseline"`
+	// ThermostatBand is the band the baseline uses and the one measured in the data.
+	ThermostatBand ThermostatBand `json:"thermostat_band"`
+	Shadows        []Shadow       `json:"shadows"`
+	Timeline       []Point        `json:"timeline"` // of the primary shadow
+	Decision       *Decision      `json:"decision"`
 }
 
 // Cycle is a heating cycle with its cost and the draw inferred from it (zero when none).
@@ -137,16 +139,29 @@ type Energy struct {
 }
 
 // Baseline is the always-on water heater simulated with the same model and the same inferred
-// draws, from the same full tank. Comparing the shadows with it, rather than with the metered
-// energy, keeps the model's own error out of the savings. ModelErrorKWh shows that error: the
-// metered energy minus the baseline's, both brought to the baseline's end temperature;
-// ModelErrorPercent is its share of the baseline energy (nil when the baseline used none).
+// draws, from the same full tank, following its own thermostat with the configured band: after
+// a cutoff it heats again only once the tank has cooled by the band. Comparing the shadows with
+// it, rather than with the metered energy, keeps the model's own error out of the savings.
+// ModelErrorKWh shows that error: the metered energy minus the baseline's, both brought to the
+// baseline's end temperature; ModelErrorPercent is its share of the baseline energy (nil when
+// the baseline used none). A wrong band, or wrong losses, show up there.
 type Baseline struct {
 	KWh               float64  `json:"kwh"`
 	EUR               float64  `json:"eur"`
 	FinalC            float64  `json:"final_c"`
 	ModelErrorKWh     float64  `json:"model_error_kwh"`
 	ModelErrorPercent *float64 `json:"model_error_percent"`
+}
+
+// ThermostatBand is the restart band of the heater's own thermostat. ConfiguredK is the one the
+// baseline uses. EstimatedK is measured in the data: the median, over the standby-only cycles,
+// of the heat each put back, less the losses while heating, over the tank's heat capacity; nil
+// without such cycles. A standby-only cycle ends at the cutoff, follows a cycle that ended at
+// the cutoff, has no gap and gave no draw: it only refilled the losses since that cutoff.
+type ThermostatBand struct {
+	ConfiguredK float64  `json:"configured_k"`
+	EstimatedK  *float64 `json:"estimated_k"`
+	Cycles      int      `json:"cycles"` // the standby-only cycles behind EstimatedK
 }
 
 // Shadow is one shadow run with a given usable fraction. KWh is the heat the shadow heater put
@@ -479,9 +494,12 @@ func Evaluate(ctx context.Context, d Deps, from, to, now time.Time, etas []float
 
 	alwaysOn := shadow.Simulate(base, shadow.Inputs{
 		Start: start, End: end, Step: SimulationStep, InitialC: cfg.Tank.CutoffC,
-		Draws: shadowDraws, Inlet: inlet, Schedule: sched, Manual: manual, AlwaysOn: true,
+		Draws: shadowDraws, Inlet: inlet, Schedule: sched, Manual: manual,
+		AlwaysOn: true, ThermostatBandK: cfg.Tank.ThermostatBandK,
 	})
 	capacity := base.Tank.CapacityWhPerK()
+	res.ThermostatBand = estimateBand(a.cycles, a.draws, a.gaps, cfg.Tank.LossWAtCutoff, capacity)
+	res.ThermostatBand.ConfiguredK = cfg.Tank.ThermostatBandK
 	baselineKWh := alwaysOn.EnergyWh / 1000
 	modelError := realKWh + capacity*(alwaysOn.FinalC-res.RealEndC)/1000 - baselineKWh
 	res.Baseline = Baseline{
@@ -504,6 +522,33 @@ func Evaluate(ctx context.Context, d Deps, from, to, now time.Time, etas []float
 		}
 	}
 	return res, nil
+}
+
+// estimateBand measures the thermostat band on the standby-only cycles (see ThermostatBand);
+// ConfiguredK is left to the caller.
+func estimateBand(cs []cycles.Cycle, draws []cycles.Draw, gaps []schedule.Interval, lossW, capacityWhPerK float64) ThermostatBand {
+	drew := make(map[int]bool, len(draws))
+	for _, d := range draws {
+		drew[d.Cycle] = true
+	}
+	var bands []float64
+	for i := 1; i < len(cs); i++ {
+		c := cs[i]
+		if !c.EndedByCutoff || c.HasGap || c.GapBefore || !cs[i-1].EndedByCutoff || drew[i] {
+			continue
+		}
+		if slices.ContainsFunc(gaps, func(g schedule.Interval) bool { return g.Start.Before(c.End) && g.End.After(c.Start) }) {
+			continue
+		}
+		bands = append(bands, (c.EnergyWh-lossW*c.End.Sub(c.Start).Hours())/capacityWhPerK)
+	}
+	b := ThermostatBand{Cycles: len(bands)}
+	if n := len(bands); n > 0 {
+		slices.Sort(bands)
+		median := (bands[(n-1)/2] + bands[n/2]) / 2
+		b.EstimatedK = &median
+	}
+	return b
 }
 
 // inlet returns the inlet temperature at any instant from the outdoor series in [from, to):

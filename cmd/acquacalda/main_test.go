@@ -217,6 +217,10 @@ func TestReplayText(t *testing.T) {
 	if n := len(regexp.MustCompile(`serbatoio alla fine: ombra \d+,\d °C, sempre acceso \d+,\d °C`).FindAllString(stdout, -1)); n != 3 {
 		t.Errorf("%d shadows compare their end with the always-on one, want 3:\n%s", n, stdout)
 	}
+	// Review T1: the band the baseline uses, next to the one measured on the standby cycles.
+	if !regexp.MustCompile(`Banda del termostato: configurata 3,0 K, stimata dai cicli di sole dispersioni \d+,\d K \(\d+ cicli\)`).MatchString(stdout) {
+		t.Errorf("output lacks the configured and estimated thermostat band:\n%s", stdout)
+	}
 	if !regexp.MustCompile(`Errore del modello \(energia vera meno sempre acceso simulato, a parità di serbatoio finale\): [+-]?\d+,\d\d kWh \([+-]?\d+,\d%\) \(approssimato\)`).MatchString(stdout) {
 		t.Errorf("output lacks the model error with its sign and percentage:\n%s", stdout)
 	}
@@ -225,6 +229,23 @@ func TestReplayText(t *testing.T) {
 	}
 	if strings.ContainsRune(stdout, '\u2014') {
 		t.Errorf("output contains an em dash")
+	}
+}
+
+func TestBandLine(t *testing.T) {
+	t.Parallel()
+	k := 2.26
+	for _, c := range []struct {
+		band engine.ThermostatBand
+		want string
+	}{
+		{engine.ThermostatBand{ConfiguredK: 2.5, EstimatedK: &k, Cycles: 7}, "Banda del termostato: configurata 2,5 K, stimata dai cicli di sole dispersioni 2,3 K (7 cicli)"},
+		{engine.ThermostatBand{ConfiguredK: 2.5, EstimatedK: &k, Cycles: 1}, "Banda del termostato: configurata 2,5 K, stimata dai cicli di sole dispersioni 2,3 K (1 ciclo)"},
+		{engine.ThermostatBand{ConfiguredK: 2.5}, "Banda del termostato: configurata 2,5 K, nessun ciclo di sole dispersioni per stimarla"},
+	} {
+		if got := bandLine(c.band); got != c.want {
+			t.Errorf("bandLine(%+v) = %q, want %q", c.band, got, c.want)
+		}
 	}
 }
 

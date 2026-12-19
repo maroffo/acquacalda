@@ -19,7 +19,8 @@
     "cutoff_c": 90,
     "ambient_c": 18,
     "loss_w_at_cutoff": 60,
-    "usable_fraction": 0.85
+    "usable_fraction": 0.85,
+    "thermostat_band_k": 2.5
   },
   "shower": {
     "liters": 65,

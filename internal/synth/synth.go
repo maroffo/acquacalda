@@ -47,7 +47,11 @@ func Default(start, end time.Time) Scenario {
 }
 
 // Samples runs the scenario. Every sample has the plug on; PowerW is HeaterW while the
-// thermostat lets the heater run and zero otherwise.
+// thermostat lets the heater run, zero otherwise, and the mean power of the interval in which
+// the thermostat cuts. So the samples, integrated as the engine does, give exactly the heat
+// delivered: a real plug sampled at random instants is right on average, since it misses part
+// of the interval at switch-on and adds part at the cutoff, while here the heater always
+// starts on a sample and only the cutoff falls inside an interval.
 func (s Scenario) Samples() []store.Sample {
 	draws := slices.SortedFunc(slices.Values(s.Draws), func(a, b cycles.Draw) int { return a.At.Compare(b.At) })
 	p := s.Tank
@@ -62,11 +66,13 @@ func (s Scenario) Samples() []store.Sample {
 		if heating {
 			power = p.HeaterW
 		}
-		if !s.inHole(t) {
-			out = append(out, store.Sample{At: t, On: true, PowerW: power})
-		}
+		metered := power
 		if heating && p.HeatWh(temp, power, s.Every) < power*s.Every.Hours() {
 			heating = false // the thermostat cut the heater during this interval
+			metered = p.HeatWh(temp, power, s.Every) / s.Every.Hours()
+		}
+		if !s.inHole(t) {
+			out = append(out, store.Sample{At: t, On: true, PowerW: metered})
 		}
 		temp = p.Step(temp, power, s.Every)
 		end := t.Add(s.Every)

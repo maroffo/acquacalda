@@ -1,4 +1,4 @@
-// ABOUTME: Tests for the synthetic always-on plug samples: loss cycles, draw cycles, holes and energy balance
+// ABOUTME: Tests for the synthetic always-on plug samples: loss cycles, draw cycles, holes, energy balance and exact metering
 // ABOUTME: Runs the generated samples through cycles.Detect, the same path the engine uses
 
 package synth
@@ -78,5 +78,24 @@ func TestHoleSkipsSamples(t *testing.T) {
 		if hole.Contains(x.At) {
 			t.Fatalf("sample at %v inside the hole", x.At)
 		}
+	}
+}
+
+// TestMeteredEnergyIsTheHeatDelivered: a lossless tank that loses a draw and heats back to the
+// cutoff meters exactly the drawn heat, including the interval in which the thermostat cuts.
+func TestMeteredEnergyIsTheHeatDelivered(t *testing.T) {
+	s := Default(t0, t0.Add(6*time.Hour))
+	s.Tank.LossWAtCutoff = 0
+	s.Draws = []cycles.Draw{{At: t0.Add(time.Hour), EnergyWh: 1000}}
+	var metered float64
+	partial := 0
+	for _, x := range s.Samples() {
+		metered += x.PowerW * s.Every.Hours()
+		if x.PowerW > 0 && x.PowerW < s.Tank.HeaterW {
+			partial++
+		}
+	}
+	if math.Abs(metered-1000) > 1e-6 || partial != 1 {
+		t.Errorf("metered %.6f Wh with %d partial samples, want the 1000 Wh drawn and one cutoff sample", metered, partial)
 	}
 }

@@ -117,6 +117,7 @@ la mezzanotte. I giorni sono `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`.
 | `tank.ambient_c` | aria attorno al serbatoio | °C | `18` |
 | `tank.loss_w_at_cutoff` | dispersioni con il serbatoio allo stacco | W | `60` |
 | `tank.usable_fraction` | frazione utile (vedi il glossario), sopra 0 e al massimo 1 | | `0.85` |
+| `tank.thermostat_band_k` | banda del termostato (vedi il glossario), sopra 0 e sotto `tank.cutoff_c` meno `shower.mix_c`; il replay la stima dai dati | K | `2.5` |
 | `shower.liters` | acqua miscelata per una doccia | L | `65` |
 | `shower.mix_c` | temperatura della doccia | °C | `38` |
 | `shower.min_useful_c` | sotto questa temperatura media il serbatoio non dà docce | °C | `40` |
@@ -157,12 +158,13 @@ Ogni comando accetta `-config <file>`; senza, usa il file predefinito.
   RFC 3339 e sostituisce gli eventi salvati fra il primo e l’ultimo istante del file.
 - `replay [-from] [-to] [-json]` simula il serbatoio ombra sul periodo (predefinito: dal
   primo all’ultimo campione) e stampa cicli, prelievi stimati, energia vera, il sempre
-  acceso simulato con l’errore del modello, e per le frazioni utili 0,7, quella configurata
-  e 1,0 l’energia ombra, gli euro, il risparmio, le docce fredde e i minuti con meno docce
-  del richiesto; poi le lacune nei dati. Il risparmio è rispetto allo scaldabagno sempre
-  acceso simulato con lo stesso modello, a parità di serbatoio finale; l’energia vera
-  serve solo a verificare il modello (vedi il glossario). Risparmio ed errore del modello
-  sono segnati “(approssimato)” quando ci sono lacune. Le date sono `AAAA-MM-GG` in ora locale (`-to`
+  acceso simulato con la banda del termostato (configurata e stimata) e l’errore del
+  modello, e per le frazioni utili 0,7, quella configurata e 1,0 l’energia ombra, gli
+  euro, il risparmio, le docce fredde e i minuti con meno docce del richiesto; poi le
+  lacune nei dati. Il risparmio è rispetto allo scaldabagno sempre acceso simulato con lo
+  stesso modello, a parità di serbatoio finale; l’energia vera serve a verificare il
+  modello (vedi il glossario). Risparmio ed errore del modello sono segnati
+  “(approssimato)” quando ci sono lacune. Le date sono `AAAA-MM-GG` in ora locale (`-to`
   include tutto quel giorno) o istanti RFC 3339 (`-to` escluso); `-json` stampa il
   risultato completo.
 - `run` legge la presa ogni `plug.poll_seconds`, ricalcola la decisione ogni 5 minuti sugli
@@ -224,13 +226,23 @@ curl -s -X POST http://127.0.0.1:8765/v1/heat-now
   acceso; “ombra” è un serbatoio simulato, acceso e spento dalle decisioni del servizio,
   che subisce gli stessi prelievi d’acqua stimati da quello vero.
 - **Sempre acceso simulato**: lo stesso serbatoio simulato, con gli stessi prelievi e dallo
-  stesso istante, ma con lo scaldabagno sempre acceso. È il termine di confronto del
-  risparmio: ombra e sempre acceso usano lo stesso modello, quindi un errore del modello
-  pesa su entrambi e non diventa risparmio.
+  stesso istante, ma con lo scaldabagno sempre acceso, che segue il proprio termostato:
+  dopo ogni stacco riparte solo quando il serbatoio si è raffreddato della banda del
+  termostato. È il termine di confronto del risparmio, e il risparmio è giusto quanto il
+  sempre acceso simulato somiglia allo scaldabagno vero: con una banda o dispersioni
+  sbagliate consuma più o meno del vero, e la differenza si vede nell’errore del modello.
+- **Banda del termostato**: di quanti gradi il serbatoio si raffredda sotto lo stacco prima
+  che il termostato dello scaldabagno riaccenda la resistenza (`tank.thermostat_band_k`).
+  Il rapporto la confronta con quella stimata dai cicli di sole dispersioni: i cicli che
+  seguono uno stacco senza prelievi né lacune, dove il calore rimesso, meno le dispersioni
+  durante il riscaldamento, diviso per la capacità termica del serbatoio dà la banda. Se le
+  due differiscono, conviene correggere la configurazione.
 - **Errore del modello**: energia vera meno energia del sempre acceso simulato, a parità di
   serbatoio finale, in kWh e in percentuale del sempre acceso. Mostra quanto il modello
-  (dispersioni, prelievi stimati) si scosta dalla presa; non entra nel risparmio. Un valore
-  positivo vuol dire che lo scaldabagno vero ha consumato più del modello.
+  (dispersioni, banda del termostato, prelievi stimati) si scosta dalla presa, ed è proprio
+  la differenza fra il risparmio misurato sull’energia vera e quello misurato sul sempre
+  acceso simulato: dice quanto fidarsi del risparmio. Un valore positivo vuol dire che lo
+  scaldabagno vero ha consumato più del modello.
 - **Prelievo stimato**: calore preso dal serbatoio, ricavato dall’energia di un ciclo di
   riscaldamento meno le dispersioni dall’ultimo stacco del termostato.
 - **Lacuna**: periodo in cui i prelievi non si vedono uno per uno (dati mancanti, presa
