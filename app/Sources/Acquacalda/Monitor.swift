@@ -10,6 +10,7 @@ import ServiceManagement
 final class Monitor {
     let client = Client()
     let history = HistoryModel()
+    let calendar: CalendarBridge
     private(set) var status: Status?
     private(set) var offline = false
     private(set) var busy = false
@@ -20,6 +21,8 @@ final class Monitor {
     var decision: Decision? { status?.evaluation?.decision }
 
     init() {
+        calendar = CalendarBridge(client: client, history: history)
+        Task { await calendar.start() }
         let defaults = UserDefaults.standard
         if !defaults.bool(forKey: "loginConfigured") && SMAppService.mainApp.status == .notRegistered {
             setLogin(true)

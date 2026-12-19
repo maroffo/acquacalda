@@ -38,3 +38,17 @@ public struct CalendarUpdate: Encodable, Sendable {
         guard self.events.count <= 5000 else { throw ClientError.calendarLimit }
     }
 }
+
+public struct CalendarChoice: Identifiable, Sendable {
+    public let id, name: String
+    public init(id: String, name: String) {
+        self.id = id
+        self.name = name
+    }
+
+    public static func resolve(_ saved: String?, among choices: [Self]) -> String? {
+        if let saved { return choices.first { $0.id == saved }?.id }
+        let family = choices.filter { $0.name == "Family" }
+        return family.count == 1 ? family.first?.id : nil
+    }
+}

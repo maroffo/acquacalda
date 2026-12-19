@@ -27,13 +27,14 @@ final class HistoryModel {
     var events: [CalendarEvent] = []
     var reload = 0
 
-    func run(client: Client) async {
+    func run(client: Client, calendar: CalendarBridge) async {
         let selected = span
         if snapshot?.span != selected { snapshot = nil }
         hover = nil
         while !Task.isCancelled {
             loading = true
             error = nil
+            await calendar.refreshHistory()
             let end = Date()
             let start = end.addingTimeInterval(-Double(selected.days) * 86400)
             do {
@@ -93,6 +94,18 @@ struct HistoryWindow: View {
                     .labelStyle(.iconOnly).disabled(model.loading)
             }
             .padding(.horizontal, 22).padding(.vertical, 12)
+            HStack {
+                let calendar = monitor.calendar
+                Picker("Calendario", selection: Binding(get: { calendar.selected }, set: calendar.choose)) {
+                    Text("Scegli…").tag("").disabled(true)
+                    ForEach(calendar.choices) { Text($0.name).tag($0.id) }
+                }
+                .frame(width: 260).disabled(calendar.choices.isEmpty)
+                Text(calendar.message).foregroundStyle(.secondary).lineLimit(1)
+                Spacer()
+                Button("Sincronizza", systemImage: "arrow.triangle.2.circlepath") { calendar.sync() }
+            }
+            .padding(.horizontal, 22).padding(.bottom, 12)
             Divider()
             if let error = model.error { Text(error).padding(8) }
             if let data = model.snapshot {
@@ -112,7 +125,7 @@ struct HistoryWindow: View {
         .frame(minWidth: 850, minHeight: 580)
         .environment(\.locale, Locale(identifier: "it_IT"))
         .task(id: "\(model.span.rawValue)-\(model.reload)") {
-            await model.run(client: monitor.client)
+            await model.run(client: monitor.client, calendar: monitor.calendar)
         }
     }
 }

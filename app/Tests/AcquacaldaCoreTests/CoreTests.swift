@@ -150,3 +150,12 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
     #expect(bands.first?.start == instant)
     #expect(bands.last?.end == instant.addingTimeInterval(21))
 }
+
+@Test func calendarSelection() {
+    let choices = [CalendarChoice(id: "0", name: "0"), CalendarChoice(id: "1", name: "Family")]
+    #expect(CalendarChoice.resolve(nil, among: choices) == "1")
+    #expect(CalendarChoice.resolve("0", among: choices) == "0")
+    #expect(CalendarChoice.resolve("2", among: choices) == nil)
+    #expect(CalendarChoice.resolve(nil, among: [choices[0]]) == nil)
+    #expect(CalendarChoice.resolve(nil, among: choices + [CalendarChoice(id: "3", name: "Family")]) == nil)
+}

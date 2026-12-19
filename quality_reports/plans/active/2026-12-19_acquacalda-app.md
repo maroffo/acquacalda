@@ -36,6 +36,7 @@ Tabella in sola aggiunta.
 | 16 | Compilazione con SDK 27.0 | SwiftPM con `--build-system native` e percorso di Testing dei Command Line Tools | Conserva il minimo 27.3 senza installazioni | SDK aggiornato |
 | 17 | A casa | Memorizzare l’ultimo valore confermato dal servizio | Lo stato non riporta l’interruttore | Viene aggiunta una lettura |
 | 18 | Storico di 30 giorni | Integrare l’inizio della serie con il rapporto richiesto per il periodo | La cache copre al massimo sette giorni | Il servizio estende la cache |
+| 19 | Calendario | Preferenza per identificativo, Family solo se univoco al primo uso | Evitare sostituzioni accidentali se un calendario scompare | Si supportano più calendari |
 
 ## Architettura
 
@@ -52,7 +53,7 @@ Tabella in sola aggiunta.
 - [x] 2. Pacchetto e client pronti. Test Swift superati per JSON, richieste, vincoli del calendario e avvisi.
 - [x] 3. Menu compilato, indicatori provati con i test. Verifica visiva nel bundle al punto 7.
 - [x] 4. Grafici e tabelle compilati. Test superati per intervalli mancanti, fasce, eventi sovrapposti e serie storica. Schermate al punto 7.
-- [ ] 5. Ponte del calendario. Risultato: dopo il permesso, `GET` degli eventi dal servizio mostra il calendario Family per 30 giorni.
+- [x] 5. Ponte EventKit compilato e scelta del calendario coperta dai test. Verifica del permesso e della ricevuta nel bundle al punto 7.
 - [ ] 6. Avvisi. Risultato: fermando il servizio arriva una notifica entro 5 minuti.
 - [ ] 7. `build-app.sh`, README. Risultato: `app/build-app.sh` produce un'app che si apre e chiede il permesso del calendario.
 
@@ -81,6 +82,7 @@ prima di dichiararla finita.
 - Il motore predefinito di SwiftPM rifiuta il minimo 27.3 con questo SDK. Il motore nativo accetta il minimo e i test funzionano indicando il framework già presente.
 - Il valore di A casa può divergere se modificato con un altro client. Al primo avvio viene mostrato spento senza inviare scritture.
 - Il rapporto storico contiene il numero di docce ma non il motivo. Per i punti precedenti alla cache la tabella indica n.d. Il meteo di Termometri è già espresso in percentuale per le nuvole.
+- Non esiste un GET degli eventi. Per le bande si interroga EventKit sul passato e per l’invio si verifica il conteggio nella risposta del PUT.
 
 ## Outcomes & Retrospective
 
