@@ -196,12 +196,16 @@ func TestRunDryRun(t *testing.T) {
 	})
 
 	base := "http://" + listen
+	var token string
 	call := func(method, path string) (int, []byte, error) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		req, err := http.NewRequestWithContext(ctx, method, base+path, nil)
 		if err != nil {
 			return 0, nil, err
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
 		}
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
@@ -229,8 +233,16 @@ func TestRunDryRun(t *testing.T) {
 
 	waitFor("the API", func() bool {
 		code, _, err := call(http.MethodGet, "/v1/status")
-		return err == nil && code == http.StatusOK
+		return err == nil && code == http.StatusUnauthorized
 	})
+	data, err := os.ReadFile(filepath.Join(dir, "api-auth", "token"))
+	if err != nil || len(data) != 65 {
+		t.Fatal("missing service credential")
+	}
+	token = strings.TrimSpace(string(data))
+	if code, _, err := call(http.MethodGet, "/v1/status"); err != nil || code != http.StatusOK {
+		t.Fatal("authenticated status failed")
+	}
 	if code, body, err := call(http.MethodPost, "/v1/heat-now"); err != nil || code != http.StatusOK {
 		t.Fatalf("heat-now: %d %s %v", code, body, err)
 	}
@@ -294,6 +306,9 @@ func TestRunDryRun(t *testing.T) {
 	}
 	if n == 0 {
 		t.Errorf("no stored dry-run decision to heat for the manual request\n%s", stderr.String())
+	}
+	if strings.Contains(stderr.String(), token) {
+		t.Error("API credential logged")
 	}
 	if strings.Contains(stderr.String(), e2eKey) {
 		t.Errorf("the key appeared in the output")

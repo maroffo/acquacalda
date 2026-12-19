@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"os/signal"
+	"path/filepath"
 	"sync"
 	"syscall"
 	"time"
@@ -59,6 +60,10 @@ func cmdRun(ctx context.Context, e env, args []string) error {
 	if err != nil {
 		return err
 	}
+	token, err := api.LoadToken(filepath.Dir(*cfgPath))
+	if err != nil {
+		return err
+	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("API: %w", err)
@@ -68,7 +73,9 @@ func cmdRun(ctx context.Context, e env, args []string) error {
 	defer stop()
 	log := slog.New(slog.NewTextHandler(e.stderr, nil))
 	log.Info("acquacalda in dry run", "api", "http://"+ln.Addr().String(), "poll", cfg.Plug.PollInterval)
-	return newService(cfg, st, weather, key, e, log).serve(ctx, ln)
+	svc := newService(cfg, st, weather, key, e, log)
+	svc.apiToken = token
+	return svc.serve(ctx, ln)
 }
 
 // newService builds the dry-run service. The plug it holds is read-only: the client that could
@@ -100,6 +107,7 @@ func (p readOnlyPlug) Electricity(ctx context.Context) (meross.Reading, error) {
 
 // service is the dry-run service: collector, evaluator and API over one store.
 type service struct {
+	apiToken  string
 	cfg       config.Config
 	store     *store.Store
 	weather   api.Weather // nil without termometri
@@ -120,6 +128,7 @@ func (s *service) serve(ctx context.Context, ln net.Listener) error {
 	cache := &engine.Cache{}
 	kick := make(chan struct{}, 1)
 	srv := api.New(api.Options{
+		Token:    s.apiToken,
 		Config:   s.cfg,
 		Store:    s.store,
 		Weather:  s.weather,

@@ -91,6 +91,8 @@ func (f *fakeWeather) WeatherHours(_ context.Context, from, to time.Time) ([]ter
 
 func f64(v float64) *float64 { return &v }
 
+var testToken = strings.Repeat("a", 64)
+
 type harness struct {
 	t       *testing.T
 	store   *store.Store
@@ -111,6 +113,7 @@ func newHarness(t *testing.T) *harness {
 	t.Cleanup(func() { _ = st.Close() })
 	h := &harness{t: t, store: st, cache: &engine.Cache{}, weather: &fakeWeather{}, now: hm(12, 0)}
 	h.srv = New(Options{
+		Token:    testToken,
 		Config:   testConfig(),
 		Store:    st,
 		Weather:  h.weather,
@@ -150,6 +153,7 @@ func (h *harness) do(method, target string, body string, edit ...func(*http.Requ
 		rd = strings.NewReader(body)
 	}
 	req := httptest.NewRequestWithContext(h.t.Context(), method, target, rd)
+	req.Header.Set("Authorization", "Bearer "+testToken)
 	req.Host = "127.0.0.1:8765"
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
@@ -748,5 +752,36 @@ func TestStatusNeverSubstitutesReplay(t *testing.T) {
 	replay := decode[engine.Result](t, h.do(http.MethodGet, "/v1/report", ""))
 	if *replay.Decision.TankC != 74 {
 		t.Fatal("current estimate changed the historical report")
+	}
+}
+
+func TestBearerRequiredBeforeDispatch(t *testing.T) {
+	h := newHarness(t)
+	for _, route := range []struct{ method, path string }{
+		{"GET", "status"}, {"GET", "cycles"}, {"GET", "series"}, {"GET", "daily"}, {"GET", "report"},
+		{"PUT", "calendar"}, {"PUT", "settings/at-home"}, {"POST", "heat-now"},
+	} {
+		for _, headers := range [][]string{
+			nil, {"Bearer "}, {"Bearer " + strings.Repeat("b", 64)}, {"Basic " + testToken},
+			{"Bearer " + testToken, "Bearer " + testToken},
+		} {
+			r := h.do(route.method, "/v1/"+route.path+"?token="+testToken, "", func(req *http.Request) {
+				req.Header.Del("Authorization")
+				for _, v := range headers {
+					req.Header.Add("Authorization", v)
+				}
+			})
+			if r.status != http.StatusUnauthorized || r.header.Get("WWW-Authenticate") != "Bearer" ||
+				bytes.Contains(r.body, []byte(testToken)) {
+				t.Fatalf("expected generic authentication challenge for %s, got %d", route.path, r.status)
+			}
+		}
+	}
+	if h.changed.Load() != 0 || strings.Contains(h.logs.String(), testToken) {
+		t.Fatal("unauthorized request caused a write or disclosed credentials")
+	}
+	h.srv.o.Token = ""
+	if h.do("GET", "/v1/status", "").status != http.StatusUnauthorized {
+		t.Fatal("server without credentials must fail closed")
 	}
 }

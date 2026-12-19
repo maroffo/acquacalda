@@ -194,6 +194,7 @@ func startService(t *testing.T, plug *fakePlug, past []store.Sample) *runningSer
 	logs := &syncBuffer{}
 	clock := &fakeClock{base: serviceT0}
 	svc := &service{
+		apiToken:  strings.Repeat("a", 64),
 		cfg:       serviceConfig(),
 		store:     st,
 		plug:      readOnlyPlug{c: client},
@@ -268,6 +269,7 @@ func (rs *runningService) call(method, path, body string) (int, []byte) {
 	if err != nil {
 		rs.t.Fatal(err)
 	}
+	req.Header.Set("Authorization", "Bearer "+strings.Repeat("a", 64))
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		rs.t.Fatal(err)
