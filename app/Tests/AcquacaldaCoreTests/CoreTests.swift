@@ -114,3 +114,10 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
     #expect(poll(2700, online: false).isEmpty)
     #expect(poll(3000, online: false) == [.offline])
 }
+
+@Test func menuPriority() throws {
+    #expect(try decision(stale: true).indicator == .stale)
+    #expect(try decision().indicator == .shortage)
+    #expect(try decision(need: 0).indicator == .normal)
+    #expect(try decision(showers: "2").indicator == .normal)
+}

@@ -65,3 +65,12 @@ public struct Day: Decodable, Sendable, Identifiable {
     public let day: Date
     public let realKwh, realEur, shadowKwh, shadowEur, baselineKwh, savedKwh, savedEur: Double?
 }
+
+public enum Indicator: Sendable { case normal, stale, shortage }
+
+extension Decision {
+    public var indicator: Indicator {
+        if stale { return .stale }
+        return isShort ? .shortage : .normal
+    }
+}
