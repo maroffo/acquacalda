@@ -8,6 +8,11 @@ public enum ClientError: Error, Equatable {
     case http(Int)
     case invalidReply
     case calendarLimit
+    case credential
+
+    public var isAuthenticationFailure: Bool {
+        self == .credential || self == .http(401)
+    }
 }
 
 // Calendar data must never follow a redirect away from the local service.
@@ -20,11 +25,21 @@ private final class LocalSession: NSObject, URLSessionTaskDelegate {
 public struct Client: Sendable {
     typealias Transport = @Sendable (URLRequest) async throws -> (Data, Int)
     private let send: Transport
+    private let token: @Sendable () throws -> String
 
-    init(send: @escaping Transport) { self.send = send }
+    init(token: @escaping @Sendable () throws -> String, send: @escaping Transport) {
+        self.token = token
+        self.send = send
+    }
 
     public init() {
-        let session = URLSession(configuration: .ephemeral, delegate: LocalSession(), delegateQueue: nil)
+        let directory = URL.applicationSupportDirectory.appending(path: "acquacalda/api-auth", directoryHint: .isDirectory)
+        token = { try APIToken.read(directory: directory) }
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.urlCredentialStorage = nil
+        configuration.urlCache = nil
+        configuration.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: configuration, delegate: LocalSession(), delegateQueue: nil)
         send = { request in
             let (data, response) = try await session.data(for: request)
             guard let http = response as? HTTPURLResponse else { throw ClientError.invalidReply }
@@ -52,6 +67,7 @@ public struct Client: Sendable {
         if !query.isEmpty { url.queryItems = query }
         guard let endpoint = url.url else { throw ClientError.invalidReply }
         var request = URLRequest(url: endpoint, timeoutInterval: query.isEmpty ? 10 : 120)
+        request.setValue("Bearer " + (try token()), forHTTPHeaderField: "Authorization")
         request.httpMethod = method
         request.httpBody = body
         if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }

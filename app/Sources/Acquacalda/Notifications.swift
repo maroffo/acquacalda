@@ -41,7 +41,7 @@ final class Notifications {
             content.title = "Acquacalda · Dry run"
             content.sound = .default
             content.body = switch alert {
-            case .offline: "Il servizio non risponde da almeno 5 minuti."
+            case .offline: "Lo stato del servizio non è disponibile da almeno 5 minuti."
             case .stale: "Decisione non aggiornata. Controlla le letture della presa."
             case .shortage: "Da 15 minuti le docce pronte sono meno di quelle richieste."
             }

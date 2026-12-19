@@ -121,6 +121,8 @@ final class CalendarBridge {
         do {
             let count = try await client.push(CalendarUpdate(from: now, events: events))
             message = "Prossimi 30 giorni · \(count) eventi ricevuti alle " + now.formatted(date: .omitted, time: .shortened)
+        } catch let error as ClientError where error.isAuthenticationFailure {
+            message = "Accesso negato. Verifica il token API."
         } catch ClientError.calendarLimit {
             message = "Troppi dati per il servizio. Nessun aggiornamento."
         } catch {
