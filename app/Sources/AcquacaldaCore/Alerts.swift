@@ -37,3 +37,7 @@ public struct Alerts: Sendable {
         return result
     }
 }
+
+extension Alert {
+    public var notificationID: String { "acquacalda." + rawValue }
+}

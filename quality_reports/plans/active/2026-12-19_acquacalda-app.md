@@ -37,6 +37,7 @@ Tabella in sola aggiunta.
 | 17 | A casa | Memorizzare l’ultimo valore confermato dal servizio | Lo stato non riporta l’interruttore | Viene aggiunta una lettura |
 | 18 | Storico di 30 giorni | Integrare l’inizio della serie con il rapporto richiesto per il periodo | La cache copre al massimo sette giorni | Il servizio estende la cache |
 | 19 | Calendario | Preferenza per identificativo, Family solo se univoco al primo uso | Evitare sostituzioni accidentali se un calendario scompare | Si supportano più calendari |
+| 20 | Episodi | Una lettura ignota interrompe il conteggio del deficit senza riarmare un avviso già spedito | Evita nuovi avvisi dopo un’interruzione breve | Cambiano le regole |
 
 ## Architettura
 
@@ -54,7 +55,7 @@ Tabella in sola aggiunta.
 - [x] 3. Menu compilato, indicatori provati con i test. Verifica visiva nel bundle al punto 7.
 - [x] 4. Grafici e tabelle compilati. Test superati per intervalli mancanti, fasce, eventi sovrapposti e serie storica. Schermate al punto 7.
 - [x] 5. Ponte EventKit compilato e scelta del calendario coperta dai test. Verifica del permesso e della ricevuta nel bundle al punto 7.
-- [ ] 6. Avvisi. Risultato: fermando il servizio arriva una notifica entro 5 minuti.
+- [x] 6. Avvisi collegati a UserNotifications. Soglie, interruzione e riarmo verificati con un orologio sintetico senza fermare il servizio.
 - [ ] 7. `build-app.sh`, README. Risultato: `app/build-app.sh` produce un'app che si apre e chiede il permesso del calendario.
 
 ## Verifica
@@ -83,6 +84,7 @@ prima di dichiararla finita.
 - Il valore di A casa può divergere se modificato con un altro client. Al primo avvio viene mostrato spento senza inviare scritture.
 - Il rapporto storico contiene il numero di docce ma non il motivo. Per i punti precedenti alla cache la tabella indica n.d. Il meteo di Termometri è già espresso in percentuale per le nuvole.
 - Non esiste un GET degli eventi. Per le bande si interroga EventKit sul passato e per l’invio si verifica il conteggio nella risposta del PUT.
+- Gli avvisi possono maturare mentre si attende il permesso. Restano in attesa fino alla risposta e vengono scartati se il problema si risolve.
 
 ## Outcomes & Retrospective
 

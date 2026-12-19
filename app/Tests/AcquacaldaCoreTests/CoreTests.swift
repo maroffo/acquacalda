@@ -159,3 +159,22 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
     #expect(CalendarChoice.resolve(nil, among: [choices[0]]) == nil)
     #expect(CalendarChoice.resolve(nil, among: choices + [CalendarChoice(id: "3", name: "Family")]) == nil)
 }
+
+@Test func unknownInterruptsTheShortageTimer() throws {
+    var alerts = Alerts()
+    let short = try decision()
+    func poll(_ seconds: Double, _ decision: Decision?) -> [Alert] {
+        alerts.poll(online: true, decision: decision, now: instant.addingTimeInterval(seconds))
+    }
+    #expect(poll(0, short).isEmpty)
+    #expect(poll(890, nil).isEmpty)
+    #expect(poll(900, short).isEmpty)
+    #expect(poll(1800, short) == [.shortage])
+    #expect(poll(1810, nil).isEmpty)
+    #expect(poll(1830, short).isEmpty)
+    #expect(poll(2800, short).isEmpty)
+    #expect(try poll(2830, decision(showers: "3")).isEmpty)
+    #expect(poll(2900, short).isEmpty)
+    #expect(poll(3800, short) == [.shortage])
+    #expect(Alert.shortage.notificationID != Alert.stale.notificationID)
+}

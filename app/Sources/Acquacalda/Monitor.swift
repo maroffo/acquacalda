@@ -11,6 +11,7 @@ final class Monitor {
     let client = Client()
     let history = HistoryModel()
     let calendar: CalendarBridge
+    private let notifications = Notifications()
     private(set) var status: Status?
     private(set) var offline = false
     private(set) var busy = false
@@ -22,7 +23,10 @@ final class Monitor {
 
     init() {
         calendar = CalendarBridge(client: client, history: history)
-        Task { await calendar.start() }
+        Task {
+            await calendar.start()
+            await notifications.authorize()
+        }
         let defaults = UserDefaults.standard
         if !defaults.bool(forKey: "loginConfigured") && SMAppService.mainApp.status == .notRegistered {
             setLogin(true)
@@ -64,6 +68,7 @@ final class Monitor {
         guard request == revision else { return }
         status = latest
         offline = latest == nil
+        await notifications.observe(online: !offline, decision: decision)
     }
 
     func changeHome(_ enabled: Bool) {
