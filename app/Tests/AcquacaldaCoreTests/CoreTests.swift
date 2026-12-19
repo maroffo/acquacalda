@@ -1,0 +1,116 @@
+// ABOUTME: Offline tests for HTTP payloads, calendar limits and notification episodes.
+// ABOUTME: All responses, times and event data are synthetic.
+
+import Foundation
+import Testing
+@testable import AcquacaldaCore
+
+private let instant = Date(timeIntervalSince1970: 0)
+private let stamp = "1970-01-01T00:00:00Z"
+
+private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.99") throws -> Decision {
+    try Client.decode(Decision.self, from: Data("""
+        {"at":"\(stamp)","reason":"base","on":false,"tank_c":null,"required_c":null,
+         "need":\(need),"showers":\(showers),"need_reason":"base","stale":\(stale)}
+        """.utf8))
+}
+
+@Test func payloads() throws {
+    let status = try Client.decode(Status.self, from: Data("""
+        {"now":"1970-01-01T01:00:00.123456789+01:00","mode":"dry-run","plug":null,
+        "evaluation":{"stale":false,"enough_data":false,"decision":null},"today":{"kwh":0,"eur":0}}
+        """.utf8))
+    #expect(abs(status.now.timeIntervalSince1970 - 0.123) < 0.001)
+    #expect(status.evaluation?.decision == nil)
+    #expect(try decision().isShort)
+    #expect(try !decision(showers: "null").isShort)
+    #expect(try !decision(need: 0).isShort)
+    let series = try Client.decode(Series.self, from: Data("""
+        {"from":"\(stamp)","to":"1970-01-02T00:00:00Z","step_seconds":300,
+        "points":[{"at":"\(stamp)","need":0,"need_reason":"base","power_w":null,"shadow_tank_c":62.1}]}
+        """.utf8))
+    #expect(series.points.first?.shadowTankC == 62.1)
+    #expect(series.points.first?.need == 0)
+    #expect(series.points.first?.powerW == nil)
+    let daily = try Client.decode(Daily.self, from: Data("""
+        {"days":[{"day":"\(stamp)","saved_eur":-0.01,"real_kwh":null,"shadow_eur":1.1}],"approximate":true}
+        """.utf8))
+    #expect(daily.days.first?.savedEur == -0.01)
+    #expect(daily.days.first?.realKwh == nil)
+}
+
+@Test func requests() async throws {
+    let client = Client { request in
+        let url = try #require(request.url)
+        #expect(url.port == 8765)
+        switch url.path {
+        case "/v1/settings/at-home":
+            #expect(request.httpMethod == "PUT")
+            #expect(request.httpBody == Data(#"{"on":true}"#.utf8))
+            return (Data(#"{"on":true}"#.utf8), 200)
+        case "/v1/heat-now":
+            #expect(request.httpMethod == "POST")
+            return (Data(#"{"error":"x"}"#.utf8), 503)
+        case "/v1/calendar":
+            let body = try #require(request.httpBody)
+            let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+            #expect(json["from"] as? String == stamp)
+            #expect((json["events"] as? [Any])?.count == 0)
+            return (Data(#"{"events":0}"#.utf8), 200)
+        default:
+            #expect(url.path == "/v1/series")
+            #expect(url.query?.contains("step=5m") == true)
+            #expect(url.query?.contains("from=1970") == true)
+            return (Data(), 403)
+        }
+    }
+    try await client.setAtHome(true)
+    #expect(try await client.push(CalendarUpdate(from: instant, events: [])) == 0)
+    await #expect(throws: ClientError.http(503)) { try await client.heatNow() }
+    await #expect(throws: ClientError.http(403)) {
+        try await client.series(from: instant, to: instant.addingTimeInterval(600), step: "5m")
+    }
+}
+
+@Test func calendarLimits() throws {
+    let end = instant.addingTimeInterval(60)
+    let event = CalendarEvent(title: " " + String(repeating: "🌊", count: 501), start: instant.addingTimeInterval(-1), end: end)
+    let update = try CalendarUpdate(from: instant, events: [
+        event, CalendarEvent(title: " ", start: instant, end: end),
+        CalendarEvent(title: "0", start: instant, end: instant.addingTimeInterval(0.5)),
+        CalendarEvent(title: "1", start: instant.addingTimeInterval(-60), end: instant)
+    ])
+    #expect(update.events.count == 1)
+    #expect(update.events.first?.title.unicodeScalars.count == 500)
+    #expect(update.events.first?.start == event.start)
+    #expect(update.to.timeIntervalSince(instant) == 30 * 86400)
+    #expect(throws: ClientError.calendarLimit) {
+        try CalendarUpdate(from: instant, events: Array(repeating: event, count: 5001))
+    }
+}
+
+@Test func alertEpisodes() throws {
+    var alerts = Alerts()
+    func poll(_ seconds: Double, _ decision: Decision? = nil, online: Bool = true) -> [Alert] {
+        alerts.poll(online: online, decision: decision, now: instant.addingTimeInterval(seconds))
+    }
+    let short = try decision()
+    let stale = try decision(stale: true)
+    #expect(poll(0, online: false).isEmpty)
+    #expect(poll(299, online: false).isEmpty)
+    #expect(poll(300, online: false) == [.offline])
+    #expect(poll(360, online: false).isEmpty)
+    #expect(poll(390, stale) == [.stale])
+    #expect(poll(420, stale).isEmpty)
+    #expect(poll(450, online: false).isEmpty)
+    #expect(poll(480, stale).isEmpty)
+    #expect(poll(510, short).isEmpty)
+    #expect(poll(1409, short).isEmpty)
+    #expect(try poll(1410, decision(need: 0)).isEmpty)
+    #expect(poll(1500, short).isEmpty)
+    #expect(poll(2400, short) == [.shortage])
+    #expect(poll(2500, short).isEmpty)
+    #expect(poll(2600, stale) == [.stale])
+    #expect(poll(2700, online: false).isEmpty)
+    #expect(poll(3000, online: false) == [.offline])
+}

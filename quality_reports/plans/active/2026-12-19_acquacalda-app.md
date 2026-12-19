@@ -33,6 +33,7 @@ Tabella in sola aggiunta.
 | 13 | Apertura all'accesso | Interruttore "Apri all'accesso" nel menu, con SMAppService, acceso di default | Scelta di Max | - |
 | 14 | Chi sviluppa | Codex, a partire da questo piano e dal prompt di passaggio; Claude ha fatto piano e decisioni | Token di Claude in esaurimento | - |
 | 15 | Energia giornaliera | Mezzanotte locale, valori mancanti nulli, anche `shadow_eur` | Il risparmio considera la variazione della differenza di calore accumulato, così la somma coincide con il rapporto | Cambia il modello |
+| 16 | Compilazione con SDK 27.0 | SwiftPM con `--build-system native` e percorso di Testing dei Command Line Tools | Conserva il minimo 27.3 senza installazioni | SDK aggiornato |
 
 ## Architettura
 
@@ -46,7 +47,7 @@ Tabella in sola aggiunta.
 ## Progress
 
 - [x] 1. Servizio aggiornato e riavviato in dry run. Test Go verdi, stato non vecchio, campi della serie e giorni verificati via HTTP.
-- [ ] 2. `AcquacaldaCore` con test (`swift test`). Risultato: client, avvisi e conversione del calendario provati con risposte finte.
+- [x] 2. Pacchetto e client pronti. Test Swift superati per JSON, richieste, vincoli del calendario e avvisi.
 - [ ] 3. App nella barra dei menu con stato e comandi. Risultato: l'app mostra la temperatura e "scalda adesso" crea l'accensione a mano nel servizio (in dry run).
 - [ ] 4. Finestra con i quattro grafici. Risultato: grafici guardati dal vivo su 24 ore e 7 giorni (schermate).
 - [ ] 5. Ponte del calendario. Risultato: dopo il permesso, `GET` degli eventi dal servizio mostra il calendario Family per 30 giorni.
@@ -75,6 +76,7 @@ prima di dichiararla finita.
 ## Surprises & Discoveries
 
 - Un passo può attraversare la mezzanotte. Si divide il calore effettivo senza spostare il passo della politica. Il contatore comprende anche il tratto prima del primo stacco.
+- Il motore predefinito di SwiftPM rifiuta il minimo 27.3 con questo SDK. Il motore nativo accetta il minimo e i test funzionano indicando il framework già presente.
 
 ## Outcomes & Retrospective
 

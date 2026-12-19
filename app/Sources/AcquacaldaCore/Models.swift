@@ -1,0 +1,67 @@
+// ABOUTME: Codable projections of the dry-run API used by the app.
+// ABOUTME: Missing measurements and non-finite model values stay distinct from zero.
+
+import Foundation
+
+public struct Status: Decodable, Sendable {
+    public let mode: String
+    public let now: Date
+    public let evaluation: Evaluation?
+    public let plug: Plug?
+    public let today: Energy
+
+    public struct Plug: Decodable, Sendable {
+        public let on: Bool
+        public let powerW: Double?
+    }
+
+    public struct Energy: Decodable, Sendable {
+        public let kwh, eur: Double?
+    }
+
+    public struct Evaluation: Decodable, Sendable {
+        public let decision: Decision?
+        public let message: String?
+        public let stale: Bool
+    }
+}
+
+public struct Decision: Decodable, Sendable {
+    public let at: Date
+    public let on, stale: Bool
+    public let reason, needReason: String
+    public let need: Int
+    public let showers, tankC, requiredC, inletC, targetC: Double?
+
+    public var isShort: Bool {
+        need > 0 && (showers ?? .infinity) < Double(need)
+    }
+}
+
+public struct Series: Decodable, Sendable {
+    public let from, to: Date
+    public let stepSeconds: Int
+    public let warnings: [String]?
+    public var points: [Sample]
+}
+
+public struct Sample: Decodable, Sendable, Identifiable {
+    public var id: Date { at }
+    public let at: Date
+    public let powerW, outdoorC, cloudCover, precipitation: Double?
+    public var shadowTankC, requiredC: Double?
+    public var shadowOn: Bool?
+    public var need: Int?
+    public let needReason: String?
+}
+
+public struct Daily: Decodable, Sendable {
+    public let days: [Day]
+    public let approximate: Bool
+}
+
+public struct Day: Decodable, Sendable, Identifiable {
+    public var id: Date { day }
+    public let day: Date
+    public let realKwh, realEur, shadowKwh, shadowEur, baselineKwh, savedKwh, savedEur: Double?
+}
