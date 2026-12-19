@@ -1,0 +1,14 @@
+.build/
+dist/
+bin/
+.DS_Store
+.env
+.env.*
+*.sqlite
+*.sqlite-*
+*.log
+*.keychain*
+.local/
+config.json
+quality_reports/reviews/
+.claude/

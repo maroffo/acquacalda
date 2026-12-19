@@ -1,0 +1,280 @@
+# ABOUTME: What acquacalda is, its status, requirements, build, configuration, usage, API, glossary and privacy (in Italian)
+# ABOUTME: Entry point for anyone who clones the repository
+
+# Acquacalda
+
+Servizio per macOS che decide quando scaldare uno scaldabagno elettrico collegato a una
+presa Meross MSS210P, in modo da avere sempre almeno due docce pronte scaldando il meno
+possibile.
+
+- Legge dalla presa stato e potenza con l’API locale firmata, senza cloud.
+- Stima la temperatura del serbatoio con un modello termico, senza sonde.
+- Tiene conto delle fasce di risparmio, del calendario (allenamenti, vacanze, persone
+  fuori casa) e della temperatura esterna.
+- Legge temperatura esterna e meteo dal database di Termometri, in sola lettura.
+- Espone un’API HTTP JSON solo su 127.0.0.1.
+
+## Stato
+
+Fase 1: solo dry run. Il servizio raccoglie i dati e calcola le decisioni, ma non comanda
+la presa: un serbatoio “ombra” simulato mostra cosa sarebbe successo. Il comando reale
+della presa arriverà solo dopo aver valutato i risultati del dry run.
+
+## Requisiti
+
+- macOS e Go 1.27.5 o successivo; per `make check` anche golangci-lint 2, per `make vuln`
+  anche govulncheck (`go install golang.org/x/vuln/cmd/govulncheck@latest`).
+- Una presa Meross MSS210P con misura della potenza, raggiungibile nella rete locale.
+- La chiave Meross nel Portachiavi di macOS (vedi sotto).
+- Facoltativo: Termometri con un sensore esterno, usato come stima della temperatura
+  dell’acqua in entrata (vedi sotto).
+
+### La chiave Meross
+
+La presa accetta richieste locali solo se sono firmate: ogni richiesta porta una firma
+calcolata da un identificativo, dall’ora e dalla chiave dell’account Meross a cui la presa
+è associata. È la chiave dell’account, non la password. Il servizio la legge dal
+Portachiavi di macOS, nel servizio indicato da `plug.keychain_service`, e non la scrive
+mai nei file, nei log o nei messaggi di errore.
+
+Per salvarla:
+
+```sh
+security add-generic-password -s meross-local-key -a acquacalda -w
+```
+
+Il comando chiede la chiave senza mostrarla e senza lasciarla nella cronologia della shell.
+Per controllare che ci sia, senza stamparla:
+
+```sh
+security find-generic-password -s meross-local-key
+```
+
+Se manca, `acquacalda run` si ferma e indica il comando da usare.
+
+### Termometri (facoltativo)
+
+Se Termometri registra un sensore esterno, il servizio usa la sua temperatura come stima
+dell’acqua in entrata (il tubo è all’esterno). Senza Termometri i campi
+`termometri.database` e `termometri.outdoor_sensor_id` vanno comunque compilati: basta un
+percorso qualsiasi e un identificativo segnaposto. All’avvio il servizio avvisa che non
+trova il database e usa `termometri.fallback_inlet_c`.
+
+## Compilazione
+
+```sh
+make build      # crea bin/acquacalda
+make check      # formattazione, go vet, golangci-lint e test con il race detector
+make test-e2e   # compila l'eseguibile e lo prova su database di esempio (replay e run)
+make vuln       # vulnerabilità note nelle dipendenze e nella libreria standard (govulncheck)
+```
+
+Per installarlo dove lo cerca l’esempio di launchd:
+
+```sh
+mkdir -p ~/bin && cp bin/acquacalda ~/bin/
+```
+
+## Configurazione
+
+```sh
+mkdir -p ~/Library/Application\ Support/acquacalda
+cp config.example.json ~/Library/Application\ Support/acquacalda/config.json
+```
+
+Poi modifica il file: indirizzo della presa, identificativo del sensore esterno, fasce di
+risparmio, timer della presa, nomi e parole chiave del calendario. Lascia `mode` a
+`dry-run`. I percorsi possono iniziare con `~/`. L’indirizzo `listen` deve essere di
+loopback (127.0.0.1, ::1 o localhost): il servizio rifiuta gli altri. All’avvio ogni
+campo sbagliato viene segnalato per nome (i messaggi sui campi sono in inglese).
+
+Il database del servizio è, se non indicato altrimenti:
+
+```text
+~/Library/Application Support/acquacalda/acquacalda.sqlite
+```
+
+### Campi della configurazione
+
+Gli orari sono `HH:MM` sull’orologio locale; una fascia con la fine prima dell’inizio passa
+la mezzanotte. I giorni sono `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`.
+
+| Campo | Significato | Unità | Esempio |
+|---|---|---|---|
+| `mode` | `dry-run`: calcola senza comandare la presa (l’unico ammesso in questa fase) | | `dry-run` |
+| `listen` | indirizzo dell’API, solo loopback | host:porta | `127.0.0.1:8765` |
+| `database` | database del servizio | percorso | `~/Library/Application Support/acquacalda/acquacalda.sqlite` |
+| `plug.host` | nome o indirizzo della presa nella rete locale | | `plug.local` |
+| `plug.keychain_service` | servizio del Portachiavi con la chiave Meross | | `meross-local-key` |
+| `plug.poll_seconds` | ogni quanto leggere la presa | s | `30` |
+| `plug.timeout_seconds` | tempo massimo di una richiesta alla presa | s | `8` |
+| `termometri.database` | database di Termometri, aperto in sola lettura | percorso | `~/Library/Application Support/Termometri/history.sqlite` |
+| `termometri.outdoor_sensor_id` | identificativo del sensore esterno in Termometri | | un UUID |
+| `termometri.fallback_inlet_c` | acqua in entrata quando manca il sensore (almeno 0, sotto `shower.mix_c`) | °C | `5` |
+| `tank.liters` | volume del serbatoio | L | `80` |
+| `tank.heater_w` | potenza della resistenza | W | `1240` |
+| `tank.cutoff_c` | temperatura a cui il termostato stacca (serbatoio pieno) | °C | `90` |
+| `tank.ambient_c` | aria attorno al serbatoio | °C | `18` |
+| `tank.loss_w_at_cutoff` | dispersioni con il serbatoio allo stacco | W | `60` |
+| `tank.usable_fraction` | frazione utile (vedi il glossario), sopra 0 e al massimo 1 | | `0.85` |
+| `tank.thermostat_band_k` | banda del termostato (vedi il glossario), sopra 0 e sotto `tank.cutoff_c` meno `shower.mix_c`; il replay la stima dai dati | K | `2.5` |
+| `shower.liters` | acqua miscelata per una doccia | L | `65` |
+| `shower.mix_c` | temperatura della doccia | °C | `38` |
+| `shower.min_useful_c` | sotto questa temperatura media il serbatoio non dà docce | °C | `40` |
+| `shower.base_count` | docce da tenere pronte fuori dalle fasce di risparmio | docce | `2` |
+| `schedule.night.start`, `.end` | fascia notturna, ogni giorno | HH:MM | `23:00`, `06:00` |
+| `schedule.day.start`, `.end`, `.weekdays` | fascia diurna, nei giorni indicati, salvo “a casa” | HH:MM, giorni | `08:00`, `18:00`, `["mon", … "fri"]` |
+| `schedule.weekly_full_charge.weekday`, `.start`, `.max_hours` | carica piena settimanale fino allo stacco | giorno, HH:MM, h | `sun`, `15:00`, `8` |
+| `schedule.failsafe_timers` | orari dei timer della presa che la riaccendono | HH:MM | `["05:00", "12:00"]` |
+| `schedule.failsafe_tolerance_minutes` | un’accensione così vicina a un timer è il timer | min | `3` |
+| `schedule.manual_override_minutes` | durata di “scalda adesso” | min | `120` |
+| `schedule.hysteresis_k` | una volta acceso, scalda fino a questo sopra il richiesto | K | `3` |
+| `schedule.preheat_margin_minutes` | anticipo in più sul preriscaldamento | min | `10` |
+| `schedule.horizon_hours` | quanto avanti guarda la decisione | h | `24` |
+| `calendar.vacation_title` | un evento il cui titolo **inizia** con questo testo vuol dire tutti via: nessuna doccia richiesta | | `Vacanza` |
+| `calendar.training_keywords` | un evento il cui titolo **contiene** una di queste parole è un allenamento: la fascia diurna si allunga fino alla fine del primo allenamento del giorno, se finisce dopo la fascia e prima della notte | | `["Allenamento"]` |
+| `calendar.people` | un evento intitolato **“<Nome> a <luogo>”** con uno di questi nomi vuol dire che quella persona è via: basta una doccia | | `["Persona1"]` |
+| `tariff_eur_per_kwh` | prezzo dell’energia, tutto compreso | €/kWh | `0.3325` |
+
+Nei titoli del calendario maiuscole e minuscole non contano.
+
+## Uso
+
+```sh
+bin/acquacalda import-logger ~/percorso/registratore.sqlite   # importa i campioni del vecchio registratore
+bin/acquacalda import-calendar eventi.json                    # importa gli eventi del calendario
+bin/acquacalda replay -from 2026-12-17 -to 2026-12-19         # rapporto del dry run su un periodo
+bin/acquacalda run                                            # servizio in dry run con l’API locale
+```
+
+Ogni comando accetta `-config <file>`; senza, usa il file predefinito.
+
+- `import-logger <db>` copia i campioni del registratore Python. Il file è aperto in sola
+  lettura e ripetere l’importazione non crea doppioni. Il registratore usa il journal
+  predefinito di SQLite e basta poter leggere il file; se invece il database è in modalità
+  WAL, la sua cartella deve essere scrivibile, perché SQLite crea accanto al file i
+  compagni `-wal` e `-shm` anche per leggere.
+- `import-calendar <file.json>` legge `{"events":[{"title","start","end"}]}` con orari
+  RFC 3339 e sostituisce gli eventi salvati fra il primo e l’ultimo istante del file.
+- `replay [-from] [-to] [-json]` simula il serbatoio ombra sul periodo (predefinito: dal
+  primo all’ultimo campione) e stampa cicli, prelievi stimati, energia vera, il sempre
+  acceso simulato con la banda del termostato (configurata e stimata) e l’errore del
+  modello, e per le frazioni utili 0,7, quella configurata e 1,0 l’energia ombra, gli
+  euro, il risparmio, le docce fredde e i minuti con meno docce del richiesto; poi le
+  lacune nei dati. Il risparmio è rispetto allo scaldabagno sempre acceso simulato con lo
+  stesso modello, a parità di serbatoio finale; l’energia vera serve a verificare il
+  modello (vedi il glossario). Risparmio ed errore del modello sono segnati
+  “(approssimato)” quando ci sono lacune. Le date sono `AAAA-MM-GG` in ora locale (`-to`
+  include tutto quel giorno) o istanti RFC 3339 (`-to` escluso); `-json` stampa il
+  risultato completo.
+- `run` legge la presa ogni `plug.poll_seconds`, ricalcola la decisione ogni 5 minuti sugli
+  ultimi 7 giorni (e subito dopo ogni modifica fatta dall’API), la salva e serve l’API.
+  Funziona solo con `mode` a `dry-run` e non manda mai comandi alla presa. Se la presa non
+  risponde da più di tre letture, la decisione è segnata come vecchia e non viene salvata.
+  Si ferma con Ctrl-C o SIGTERM.
+
+### Con launchd
+
+C’è un esempio in `packaging/local.acquacalda.plist.example`: sostituisci `USERNAME`
+(l’eseguibile è `~/bin/acquacalda`, vedi Compilazione), copialo in
+`~/Library/LaunchAgents/` come `local.acquacalda.plist` e caricalo:
+
+```sh
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.acquacalda.plist
+```
+
+I messaggi del servizio finiscono in `~/Library/Logs/acquacalda.log`. Per fermarlo e
+scaricarlo:
+
+```sh
+launchctl bootout gui/$(id -u)/local.acquacalda
+```
+
+### API
+
+Solo su loopback, all’indirizzo `listen` della configurazione. Risposte ed errori sono in
+JSON (`{"error": "..."}`). Il servizio rifiuta le richieste con un `Host` che non sia di
+loopback, quelle che arrivano da pagine web (intestazione `Origin`, o `Sec-Fetch-Site`
+diversa da `none` e `same-origin`) e i corpi oltre 1 MiB.
+
+| Metodo | Percorso | Contenuto |
+|---|---|---|
+| GET | `/v1/status` | modalità, ultimo campione della presa (accesa, potenza), decisione di adesso dall’ultima valutazione (temperatura e docce del serbatoio ombra, docce richieste, motivo, `stale` se vecchia), kWh ed euro di oggi |
+| GET | `/v1/cycles?from&to` | cicli con inizio, fine, durata, kWh, euro, pausa prima, prelievo stimato |
+| GET | `/v1/series?from&to&step` | per ogni passo (`step` come `5m` o `1h`): potenza media, temperatura esterna, nuvole, pioggia, temperatura e presa del serbatoio ombra |
+| GET | `/v1/report?from&to` | rapporto del dry run; senza parametri l’ultima valutazione; un solo calcolo alla volta (503 se ce n’è già uno) |
+| PUT | `/v1/calendar` | `{"from","to","events":[{"title","start","end"}]}`: sostituisce gli eventi salvati nel periodo (al massimo 31 giorni) |
+| PUT | `/v1/settings/at-home` | `{"on": true}` o `{"on": false}` |
+| POST | `/v1/heat-now` | accensione a mano per `manual_override_minutes` (in dry run vale per il serbatoio ombra) |
+
+Gli orari sono RFC 3339, per esempio `2026-12-19T07:00:00Z`. Nella query un fuso orario
+con il `+` va scritto `%2B` (un `+` non codificato vale uno spazio), per esempio
+`2026-12-19T08:00:00%2B01:00`. Se manca `to` vale adesso; se manca `from` vale 24 ore prima
+di `to` (7 giorni per `report`). Un periodo dura al massimo 31 giorni.
+
+```sh
+curl -s http://127.0.0.1:8765/v1/status
+curl -s 'http://127.0.0.1:8765/v1/cycles?from=2026-12-18T07:00:00Z&to=2026-12-19T07:00:00Z'
+curl -sG http://127.0.0.1:8765/v1/report --data-urlencode from=2026-12-18T00:00:00+01:00 --data-urlencode to=2026-12-19T00:00:00+01:00
+curl -s -X PUT -d '{"on": true}' http://127.0.0.1:8765/v1/settings/at-home
+curl -s -X POST http://127.0.0.1:8765/v1/heat-now
+```
+
+## Glossario
+
+- **Vero e ombra**: “vero” è lo scaldabagno reale, che durante il dry run resta sempre
+  acceso; “ombra” è un serbatoio simulato, acceso e spento dalle decisioni del servizio,
+  che subisce gli stessi prelievi d’acqua stimati da quello vero.
+- **Sempre acceso simulato**: lo stesso serbatoio simulato, con gli stessi prelievi e dallo
+  stesso istante, ma con lo scaldabagno sempre acceso, che segue il proprio termostato:
+  dopo ogni stacco riparte solo quando il serbatoio si è raffreddato della banda del
+  termostato. È il termine di confronto del risparmio, e il risparmio è giusto quanto il
+  sempre acceso simulato somiglia allo scaldabagno vero: con una banda o dispersioni
+  sbagliate consuma più o meno del vero, e la differenza si vede nell’errore del modello.
+- **Banda del termostato**: di quanti gradi il serbatoio si raffredda sotto lo stacco prima
+  che il termostato dello scaldabagno riaccenda la resistenza (`tank.thermostat_band_k`).
+  Il rapporto la confronta con quella stimata dai cicli di sole dispersioni: i cicli che
+  seguono uno stacco senza prelievi né lacune, dove il calore rimesso, meno le dispersioni
+  durante il riscaldamento, diviso per la capacità termica del serbatoio dà la banda. Se le
+  due differiscono, conviene correggere la configurazione.
+- **Errore del modello**: energia vera meno energia del sempre acceso simulato, a parità di
+  serbatoio finale, in kWh e in percentuale del sempre acceso. Mostra quanto il modello
+  (dispersioni, banda del termostato, prelievi stimati) si scosta dalla presa, ed è proprio
+  la differenza fra il risparmio misurato sull’energia vera e quello misurato sul sempre
+  acceso simulato: dice quanto fidarsi del risparmio. Un valore positivo vuol dire che lo
+  scaldabagno vero ha consumato più del modello.
+- **Prelievo stimato**: calore preso dal serbatoio, ricavato dall’energia di un ciclo di
+  riscaldamento meno le dispersioni dall’ultimo stacco del termostato.
+- **Lacuna**: periodo in cui i prelievi non si vedono uno per uno (dati mancanti, presa
+  spenta). Se la lacuna si chiude con uno stacco, il suo prelievo totale è noto ed entra
+  nell’ombra in un blocco solo all’inizio della lacuna; alla fine dei dati è sconosciuto.
+- **Non simulato**: i dati prima del primo stacco del termostato, quando lo stato del
+  serbatoio non si conosce ancora.
+- **Frazione utile**: la quota del calore nel serbatoio che le docce riescono davvero a
+  usare (il resto si perde nella miscelazione con l’acqua fredda che entra). Con la sola
+  presa non si misura: per questo il rapporto mostra 0,7, il valore configurato e 1,0.
+- **A parità di serbatoio finale**: alla fine del periodo i serbatoi hanno temperature
+  diverse. All’energia ombra si aggiunge (o si toglie) il calore che porta l’ombra alla
+  temperatura finale del sempre acceso simulato, e il risparmio usa questo valore. Allo
+  stesso modo l’errore del modello porta il vero, stimato dall’ultimo stacco del
+  termostato, alla temperatura finale del sempre acceso.
+- **Doccia fredda**: un prelievo che nell’ombra trova meno calore utile di quello preso.
+- **Minuti con meno docce del richiesto**: minuti in cui l’ombra ha meno docce pronte di
+  quelle richieste; contano solo fuori dalle fasce di risparmio (quando ne serve almeno una).
+- **Decisione vecchia** (`stale`): la presa non risponde da più di tre letture; l’ombra è
+  lasciata raffreddare fino ad adesso e la decisione non viene salvata.
+- **Motivi della decisione**: `manuale` (scalda adesso o accensione a mano), `carica
+  settimanale`, `sotto il richiesto` (l’ombra è più fredda di quanto serve adesso o per
+  preriscaldare), `isteresi` (continua a scaldare fino al margine), `pronto` (abbastanza
+  caldo), `fascia di risparmio` (nessuna doccia richiesta adesso).
+- **Motivi delle docce richieste**: `vacanza`, `notte`, `giorno` (fascia diurna),
+  `allenamento` (fascia diurna allungata), `trasferta` (una persona via: una doccia),
+  `base`.
+
+## Privacy
+
+Nomi, orari delle fasce, indirizzo della presa e identificativi dei sensori stanno solo
+nel file di configurazione, fuori dal repository; `config.example.json` contiene solo
+valori di esempio. La chiave della presa resta nel Portachiavi e non compare nei messaggi
+di errore. Il database di Termometri e quello del vecchio registratore sono aperti in sola
+lettura; la posizione salvata da Termometri non viene mai letta.
