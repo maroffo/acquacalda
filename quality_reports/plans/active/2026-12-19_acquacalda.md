@@ -156,11 +156,11 @@ finisce con lo stacco restituisce i prelievi più le dispersioni dall'ultimo sta
 - [x] 10. (19/12: ramo ridotto a un solo commit, controllo su `git log -p` pulito) Prima del primo push: riscrivere la storia del ramo (unire i commit) perché il primo commit contiene un valore della configurazione vera in un test. Controllo: `git log -p` non deve contenere orari dei timer veri né la tabella con date e orari delle misure.
 - [x] 9b. (19/12: secondo giro, 0 critici, 6 importanti, 14 minori, tutti corretti) Revisione delle parti non coperte e dei riferimenti rimasti indietro; risparmio misurato contro lo scaldabagno sempre acceso simulato: 1,13 kWh su 47,6 ore (13,7%), errore del modello sui dati veri -0,4%.
 - [x] 9c. (19/12: terzo giro mirato chiesto da Max, 1 importante e 1 minore, corretti) Banda del termostato nel termine di paragone; con 2,0 K errore del modello circa 0, risparmio circa 13,7%.
-- [ ] 11. Pubblicazione su GitHub e pull request: solo dopo il via di Max (repo pubblico).
+- [x] 11. (19/12: repo pubblico maroffo/acquacalda, pull request #1 verso main; il merge resta a Max) Pubblicazione su GitHub e pull request.
 - [ ] 12. Rifare il secondo parere indipendente quando Docker funziona.
-- [ ] 13. Installare l'agente launchd in dry run: solo dopo il via di Max.
+- [x] 13. (19/12: agente `local.acquacalda` installato, eseguibile in ~/bin, banda 2,0 K nella configurazione vera) Installare l'agente launchd in dry run.
 
-Prossima azione: chiedere a Max (punti 11 e 13: pubblicazione e installazione in dry run; eventuale terzo giro di revisione con un limite di agenti più alto), poi la fase 2 (app SwiftUI) con un piano a parte.
+Prossima azione: merge della pull request #1 (Max); piano della fase 2 in `quality_reports/plans/active/2026-12-19_acquacalda-app.md`.
 
 ## Verifica
 
