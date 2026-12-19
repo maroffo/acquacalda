@@ -95,6 +95,7 @@ func New(o Options) *Server {
 	s.route("/v1/status", http.MethodGet, s.status)
 	s.route("/v1/cycles", http.MethodGet, s.cycles)
 	s.route("/v1/series", http.MethodGet, s.series)
+	s.route("/v1/daily", http.MethodGet, s.daily)
 	s.route("/v1/report", http.MethodGet, s.report)
 	s.route("/v1/calendar", http.MethodPut, s.putCalendar)
 	s.route("/v1/settings/at-home", http.MethodPut, s.putAtHome)
@@ -273,6 +274,9 @@ type SeriesPoint struct {
 	Precipitation *float64  `json:"precipitation"` // weather hour containing At
 	ShadowTankC   *float64  `json:"shadow_tank_c"` // cached evaluation's primary shadow
 	ShadowOn      *bool     `json:"shadow_on"`
+	RequiredC     *float64  `json:"required_c"`
+	Need          *int      `json:"need"`
+	NeedReason    *string   `json:"need_reason"`
 }
 
 func (s *Server) series(w http.ResponseWriter, r *http.Request) {
@@ -340,6 +344,7 @@ func (s *Server) series(w http.ResponseWriter, r *http.Request) {
 			tl := cached.Timeline
 			if i := latestAtOrBefore(len(tl), func(i int) time.Time { return tl[i].At }, t); i >= 0 {
 				p.ShadowTankC, p.ShadowOn = ptr(tl[i].TankC), ptr(tl[i].On)
+				p.RequiredC, p.Need, p.NeedReason = tl[i].RequiredC, ptr(tl[i].Need), ptr(tl[i].NeedReason)
 			}
 		}
 		out.Points = append(out.Points, p)
@@ -572,3 +577,29 @@ func writeError(w http.ResponseWriter, status int, message string) {
 }
 
 func ptr[T any](v T) *T { return &v }
+
+func (s *Server) daily(w http.ResponseWriter, r *http.Request) {
+	from, to, err := s.period(r.URL.Query(), defaultSpan)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	select {
+	case s.reportSlot <- struct{}{}:
+		defer func() { <-s.reportSlot }()
+	default:
+		writeError(w, http.StatusServiceUnavailable, "un altro rapporto è in corso: riprova tra poco")
+		return
+	}
+	result, err := engine.Daily(r.Context(), s.deps(), from, to)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		From        time.Time    `json:"from"`
+		To          time.Time    `json:"to"`
+		Days        []engine.Day `json:"days"`
+		Approximate bool         `json:"approximate"`
+	}{from, to, result.Days, result.Approximate})
+}

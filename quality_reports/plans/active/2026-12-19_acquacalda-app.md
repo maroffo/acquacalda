@@ -32,19 +32,20 @@ Tabella in sola aggiunta.
 | 12 | macOS minimo | macOS 27.3, la versione del Mac di casa (`.macOS("27.3")` in Package.swift); sostituisce la 7 | Scelta di Max: API più nuove senza controlli di disponibilità | Serve su un Mac più vecchio |
 | 13 | Apertura all'accesso | Interruttore "Apri all'accesso" nel menu, con SMAppService, acceso di default | Scelta di Max | - |
 | 14 | Chi sviluppa | Codex, a partire da questo piano e dal prompt di passaggio; Claude ha fatto piano e decisioni | Token di Claude in esaurimento | - |
+| 15 | Energia giornaliera | Mezzanotte locale, valori mancanti nulli, anche `shadow_eur` | Il risparmio considera la variazione della differenza di calore accumulato, così la somma coincide con il rapporto | Cambia il modello |
 
 ## Architettura
 
 | Parte | Cosa fa |
 |---|---|
-| `app/Package.swift` | Eseguibile `Acquacalda` e libreria `AcquacaldaCore` (macOS 14) |
+| `app/Package.swift` | Eseguibile `Acquacalda` e libreria `AcquacaldaCore` (macOS 27.3) |
 | `AcquacaldaCore` | Client dell'API (`URLSession`, decodifica JSON con i valori nulli), modelli, regole degli avvisi, conversione degli eventi EventKit nel formato di `PUT /v1/calendar`: tutto testabile senza interfaccia |
 | `Acquacalda` | `MenuBarExtra` con icona e temperatura, menu con stato, "A casa", "scalda adesso", "Apri all'accesso", apertura della finestra; finestra con i quattro grafici (Swift Charts) e la scelta 24 ore / 7 giorni / 30 giorni; ponte del calendario; notifiche |
 | Servizio Go | Le due aggiunte della decisione 9, con i test |
 
 ## Progress
 
-- [ ] 1. Servizio: `series` con temperatura e docce richieste, `daily`. Risultato: test Go e `curl` sul servizio installato.
+- [x] 1. Servizio aggiornato e riavviato in dry run. Test Go verdi, stato non vecchio, campi della serie e giorni verificati via HTTP.
 - [ ] 2. `AcquacaldaCore` con test (`swift test`). Risultato: client, avvisi e conversione del calendario provati con risposte finte.
 - [ ] 3. App nella barra dei menu con stato e comandi. Risultato: l'app mostra la temperatura e "scalda adesso" crea l'accensione a mano nel servizio (in dry run).
 - [ ] 4. Finestra con i quattro grafici. Risultato: grafici guardati dal vivo su 24 ore e 7 giorni (schermate).
@@ -73,7 +74,7 @@ prima di dichiararla finita.
 
 ## Surprises & Discoveries
 
-(vuoto)
+- Un passo può attraversare la mezzanotte. Si divide il calore effettivo senza spostare il passo della politica. Il contatore comprende anche il tratto prima del primo stacco.
 
 ## Outcomes & Retrospective
 

@@ -634,3 +634,100 @@ func TestHTTPServerTimeouts(t *testing.T) {
 		t.Errorf("server %+v, want a handler and every timeout set", srv)
 	}
 }
+
+func TestDaily(t *testing.T) {
+	h := newHarness(t)
+	samples := h.fill()
+	h.srv.o.Location = time.FixedZone("test", -8*3600)
+	wantError(t, h.do(http.MethodGet, "/v1/daily?from=bad", ""), 400, "from")
+	q := "?from=" + monday.Format(time.RFC3339) + "&to=" + h.now.Format(time.RFC3339)
+	r := h.do(http.MethodGet, "/v1/daily"+q, "")
+	if r.status != 200 {
+		t.Fatalf("daily: %s", r.body)
+	}
+	got := decode[struct {
+		Days []struct {
+			Day        time.Time
+			Real       float64 `json:"real_kwh"`
+			Cost       float64 `json:"real_eur"`
+			Shadow     float64 `json:"shadow_kwh"`
+			ShadowCost float64 `json:"shadow_eur"`
+			Base       float64 `json:"baseline_kwh"`
+			Saved      float64 `json:"saved_kwh"`
+			SavedCost  float64 `json:"saved_eur"`
+		}
+	}](t, r)
+	if len(got.Days) != 2 || !got.Days[1].Day.Equal(hm(8, 0)) {
+		t.Fatalf("days: %+v", got.Days)
+	}
+	var real, shadow, base, saved float64
+	for _, d := range got.Days {
+		real += d.Real
+		shadow += d.Shadow
+		base += d.Base
+		saved += d.Saved
+		if math.Abs(d.Cost-d.Real*0.3)+math.Abs(d.SavedCost-d.Saved*0.3)+math.Abs(d.ShadowCost-d.Shadow*0.3) > 1e-9 {
+			t.Errorf("cost: %+v", d)
+		}
+	}
+	report := decode[engine.Result](t, h.do(http.MethodGet, "/v1/report"+q, ""))
+	for _, s := range report.Shadows {
+		if s.Primary && math.Abs(real-engine.EnergyWh(samples)/1000)+math.Abs(shadow-s.KWh)+math.Abs(base-report.Baseline.KWh)+math.Abs(saved-s.SavedKWh) > 1e-8 {
+			t.Errorf("daily totals disagree with meter or report: %+v, %+v", got.Days, s)
+		}
+	}
+}
+
+func TestDailyWithoutCutoff(t *testing.T) {
+	h := newHarness(t)
+	for _, at := range []time.Time{monday.Add(-30 * time.Second), monday.Add(time.Minute)} {
+		if err := h.store.InsertSample(t.Context(), store.Sample{At: at, PowerW: 1200}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r := h.do(http.MethodGet, "/v1/daily", "")
+	got := decode[struct {
+		Days []struct {
+			Real  *float64 `json:"real_kwh"`
+			Saved *float64 `json:"saved_kwh"`
+		}
+	}](t, r)
+	if len(got.Days) != 2 || got.Days[0].Real == nil || *got.Days[0].Real != 0.01 || got.Days[1].Real == nil || *got.Days[1].Real != 0.02 || got.Days[1].Saved != nil {
+		t.Fatalf("daily: %s", r.body)
+	}
+}
+
+func TestSeriesDemand(t *testing.T) {
+	h := newHarness(t)
+	h.fill()
+	res, err := engine.Evaluate(t.Context(), h.srv.deps(), monday, h.now, h.now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.cache.Set(res)
+	r := h.do(http.MethodGet, "/v1/series", "")
+	got := decode[struct {
+		Points []struct {
+			Tank     *float64 `json:"shadow_tank_c"`
+			Need     *int     `json:"need"`
+			Reason   *string  `json:"need_reason"`
+			Required *float64 `json:"required_c"`
+		}
+	}](t, r)
+	var seen bool
+	for _, p := range got.Points {
+		if p.Tank == nil {
+			if p.Need != nil || p.Required != nil || p.Reason != nil {
+				t.Fatal("demand outside simulation")
+			}
+			continue
+		}
+		if p.Need == nil || p.Reason == nil || *p.Reason == "" || p.Required == nil {
+			t.Fatal("missing demand")
+		}
+		seen = seen || *p.Need == 0
+	}
+	if !seen {
+		t.Fatal("no low-need points")
+	}
+}
