@@ -1,0 +1,80 @@
+# ABOUTME: Living ExecPlan for acquacalda phase 2: the SwiftUI macOS app that shows the service's state and charts
+# ABOUTME: Menu bar status, charts with weather and calendar, controls, alerts, and the calendar bridge to the service
+
+# acquacalda, fase 2: app per macOS
+
+Stato: **attivo**: via di Max il 19/12; lo sviluppo prosegue con Codex a partire da questo piano. Si appoggia al servizio della fase 1 (piano
+`2026-12-19_acquacalda.md`, pull request #1). Ramo `feat/swiftui-app`, che parte da `feat/dry-run-service`.
+
+## Obiettivo
+
+Un'app nella barra dei menu che mostra a colpo d'occhio se l'acqua calda è pronta, e una finestra con
+i grafici che servono a giudicare le decisioni del servizio. L'app legge il calendario iCloud e lo passa
+al servizio, che con Go non può leggerlo.
+
+## Decisioni
+
+Tabella in sola aggiunta.
+
+| # | Decisione | Scelta | Motivo | Da rivedere se |
+|---|---|---|---|---|
+| 1 | Dove e come | Cartella `app/` nello stesso repository, pacchetto Swift (SwiftPM) | Scelta di Max | - |
+| 2 | Barra dei menu | Icona della doccia e temperatura stimata del serbatoio | Scelta di Max | - |
+| 3 | Grafici | Potenza con temperatura esterna e meteo; serbatoio ombra (stimata e richiesta, fasce di risparmio evidenziate); eventi del calendario come bande sullo stesso asse del tempo; costi per giorno (veri e simulati, risparmio) | Scelta di Max | - |
+| 4 | Calendario | L'app legge il calendario "Family" con EventKit e passa al servizio 30 giorni in avanti ogni ora, e subito quando il calendario cambia | Scelta di Max (30 giorni, ogni ora); l'aggiornamento al cambiamento è a discrezione | - |
+| 5 | Comandi (dalla fase 1) | Interruttore "A casa", pulsante "scalda adesso" (2 ore), avvisi, costi | Decisione 14 della fase 1 | - |
+| 6 | Pacchetto dell'app (discrezione) | SwiftPM non crea un `.app`: uno script `app/build-app.sh` compila con `swift build -c release`, monta il bundle con `Info.plist` (`LSUIElement`, testo per il permesso del calendario) e lo firma ad hoc come termometri | Serve un bundle vero per il permesso del calendario e per l'icona nella barra | - |
+| 7 | macOS minimo (discrezione) | macOS 14 | `requestFullAccessToEvents` di EventKit c'è da macOS 14; il Mac di casa è molto più recente | Serve un Mac più vecchio |
+| 8 | Grafici sovrapposti (discrezione) | Mai due scale sullo stesso grafico: grafici uno sopra l'altro con lo stesso asse del tempo; la barra dei controlli sopra i grafici; righe sottili, etichette dirette, tabella dei valori disponibile | Leggibilità (guida dataviz) | - |
+| 9 | Aggiunte al servizio (discrezione) | `GET /v1/series` aggiunge temperatura richiesta e docce richieste (per evidenziare le fasce); nuovo `GET /v1/daily` con kWh ed euro per giorno (vero, ombra, sempre acceso simulato, risparmio) | I grafici 2 e 4 non hanno oggi i dati | - |
+| 10 | Avvisi (discrezione) | Notifiche di sistema quando il servizio non risponde da 5 minuti, quando la decisione è "vecchia" (presa non letta), quando fuori dalle fasce ci sono meno docce del richiesto da 15 minuti; una sola notifica per episodio | Decisione 14 della fase 1; evitare raffiche | - |
+| 11 | Aggiornamento (discrezione) | Stato ogni 30 secondi; grafici al momento dell'apertura e ogni 5 minuti con la finestra aperta | Le letture della presa sono ogni 30 secondi | - |
+| 12 | macOS minimo | macOS 27.3, la versione del Mac di casa (`.macOS("27.3")` in Package.swift); sostituisce la 7 | Scelta di Max: API più nuove senza controlli di disponibilità | Serve su un Mac più vecchio |
+| 13 | Apertura all'accesso | Interruttore "Apri all'accesso" nel menu, con SMAppService, acceso di default | Scelta di Max | - |
+| 14 | Chi sviluppa | Codex, a partire da questo piano e dal prompt di passaggio; Claude ha fatto piano e decisioni | Token di Claude in esaurimento | - |
+
+## Architettura
+
+| Parte | Cosa fa |
+|---|---|
+| `app/Package.swift` | Eseguibile `Acquacalda` e libreria `AcquacaldaCore` (macOS 14) |
+| `AcquacaldaCore` | Client dell'API (`URLSession`, decodifica JSON con i valori nulli), modelli, regole degli avvisi, conversione degli eventi EventKit nel formato di `PUT /v1/calendar`: tutto testabile senza interfaccia |
+| `Acquacalda` | `MenuBarExtra` con icona e temperatura, menu con stato, "A casa", "scalda adesso", "Apri all'accesso", apertura della finestra; finestra con i quattro grafici (Swift Charts) e la scelta 24 ore / 7 giorni / 30 giorni; ponte del calendario; notifiche |
+| Servizio Go | Le due aggiunte della decisione 9, con i test |
+
+## Progress
+
+- [ ] 1. Servizio: `series` con temperatura e docce richieste, `daily`. Risultato: test Go e `curl` sul servizio installato.
+- [ ] 2. `AcquacaldaCore` con test (`swift test`). Risultato: client, avvisi e conversione del calendario provati con risposte finte.
+- [ ] 3. App nella barra dei menu con stato e comandi. Risultato: l'app mostra la temperatura e "scalda adesso" crea l'accensione a mano nel servizio (in dry run).
+- [ ] 4. Finestra con i quattro grafici. Risultato: grafici guardati dal vivo su 24 ore e 7 giorni (schermate).
+- [ ] 5. Ponte del calendario. Risultato: dopo il permesso, `GET` degli eventi dal servizio mostra il calendario Family per 30 giorni.
+- [ ] 6. Avvisi. Risultato: fermando il servizio arriva una notifica entro 5 minuti.
+- [ ] 7. `build-app.sh`, README. Risultato: `app/build-app.sh` produce un'app che si apre e chiede il permesso del calendario.
+
+## Verifica
+
+`make check` per il Go; `swift build` e `swift test` per l'app; prova dal vivo dell'app con schermate dei grafici
+prima di dichiararla finita.
+
+## Rischi
+
+- Permesso del calendario: un eseguibile senza bundle non lo ottiene; serve il bundle firmato (decisione 6).
+- Il servizio gira in dry run: "scalda adesso" cambia solo la simulazione, e l'app deve dirlo.
+
+## Budget
+
+| Limite | Valore |
+|---|---|
+| Giri di correzione | 5 |
+| Agenti che scrivono in parallelo | 2 (servizio e app hanno file separati) |
+| Agenti in tutta la fase 2 | 10 |
+| Prova minima per chiudere | `make check`, `swift test`, app provata dal vivo |
+
+## Surprises & Discoveries
+
+(vuoto)
+
+## Outcomes & Retrospective
+
+(da compilare alla chiusura)
