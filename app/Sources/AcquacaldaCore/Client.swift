@@ -98,3 +98,18 @@ public struct Client: Sendable {
         return reply.events
     }
 }
+
+extension Client {
+    public func history(from: Date, to: Date, step: String) async throws -> (Series, Daily) {
+        async let measurements = series(from: from, to: to, step: step)
+        // The two evaluations share one slot in the service, so issue them serially.
+        let costs = try await daily(from: from, to: to)
+        var samples = try await measurements
+        if to.timeIntervalSince(from) > 7 * 86400,
+           samples.points.prefix(while: { $0.shadowTankC == nil }).contains(where: { $0.powerW != nil }) {
+            let older: HistoryReport = try await request("report", query: period(from, to))
+            samples.fillPrefix(older)
+        }
+        return (samples, costs)
+    }
+}

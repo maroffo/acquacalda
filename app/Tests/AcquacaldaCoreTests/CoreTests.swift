@@ -121,3 +121,32 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
     #expect(try decision(need: 0).indicator == .normal)
     #expect(try decision(showers: "2").indicator == .normal)
 }
+
+@Test func historyGapsAndBands() throws {
+    var series = try Client.decode(Series.self, from: Data("""
+        {"from":"\(stamp)","to":"1970-01-01T00:19:00Z","step_seconds":300,"points":[
+        {"at":"\(stamp)","power_w":1},
+        {"at":"1970-01-01T00:05:00Z","power_w":null,"need":0,"shadow_tank_c":45},
+        {"at":"1970-01-01T00:10:00Z","power_w":2,"need":0},
+        {"at":"1970-01-01T00:15:00Z","need":2}]}
+        """.utf8))
+    let report = try Client.decode(HistoryReport.self, from: Data("""
+        {"end":"1970-01-01T00:10:00Z","timeline":[
+        {"at":"\(stamp)","tank_c":70,"required_c":null,"on":true,"need":0}]}
+        """.utf8))
+    series.fillPrefix(report)
+    #expect(series.points[0].shadowTankC == 70)
+    #expect(series.points[1].shadowTankC == 45)
+    #expect(series.lowNeed == [instant..<instant.addingTimeInterval(900)])
+    #expect(series.segments(\.powerW).map(\.count) == [1, 1])
+}
+
+@Test func overlappingCalendarBands() {
+    func event(_ a: Double, _ b: Double) -> CalendarEvent {
+        CalendarEvent(title: "", start: instant.addingTimeInterval(a), end: instant.addingTimeInterval(b))
+    }
+    let bands = Band.layout([event(9, 20), event(-1, 10), event(10, 25)], in: instant...instant.addingTimeInterval(21))
+    #expect(bands.map(\.lane) == [0, 1, 0])
+    #expect(bands.first?.start == instant)
+    #expect(bands.last?.end == instant.addingTimeInterval(21))
+}

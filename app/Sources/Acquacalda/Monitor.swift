@@ -9,6 +9,7 @@ import ServiceManagement
 @MainActor @Observable
 final class Monitor {
     let client = Client()
+    let history = HistoryModel()
     private(set) var status: Status?
     private(set) var offline = false
     private(set) var busy = false

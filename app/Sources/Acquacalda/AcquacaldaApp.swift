@@ -24,7 +24,7 @@ struct AcquacaldaApp: App {
         .menuBarExtraStyle(.window)
 
         Window("Acquacalda", id: "history") {
-            Text("Storico")
+            HistoryWindow(monitor: monitor, model: monitor.history)
         }
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
