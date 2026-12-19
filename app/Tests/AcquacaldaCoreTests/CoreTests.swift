@@ -178,3 +178,32 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
     #expect(poll(3800, short) == [.shortage])
     #expect(Alert.shortage.notificationID != Alert.stale.notificationID)
 }
+
+@Test func acknowledgedOverrideAndCalendar() async throws {
+    let client = Client { request in
+        if request.url?.path == "/v1/heat-now" {
+            return (Data(#"{"start":"1970-01-01T00:00:00Z","end":"1970-01-01T02:00:00Z","source":"app"}"#.utf8), 200)
+        }
+        let body = try #require(request.httpBody)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let events = try #require(json["events"] as? [[String: String]])
+        #expect(events.count == 1)
+        #expect(events.first == ["title": "0", "start": stamp, "end": "1970-01-01T00:01:00Z"])
+        return (Data(#"{"events":1}"#.utf8), 200)
+    }
+    let event = CalendarEvent(title: "0", start: instant, end: instant.addingTimeInterval(60))
+    #expect(try await client.push(CalendarUpdate(from: instant, events: [event])) == 1)
+    #expect(try await client.heatNow() == instant.addingTimeInterval(7200))
+}
+
+@Test func incompleteCalendarAcknowledgementAndByteLimit() async throws {
+    let client = Client { _ in (Data(#"{"events":0}"#.utf8), 200) }
+    let event = CalendarEvent(title: String(repeating: "🌊", count: 500), start: instant,
+                              end: instant.addingTimeInterval(60))
+    await #expect(throws: ClientError.invalidReply) {
+        try await client.push(CalendarUpdate(from: instant, events: [event]))
+    }
+    await #expect(throws: ClientError.calendarLimit) {
+        try await client.push(CalendarUpdate(from: instant, events: Array(repeating: event, count: 600)))
+    }
+}
