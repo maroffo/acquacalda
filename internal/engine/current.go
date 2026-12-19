@@ -17,6 +17,9 @@ import (
 // Current advances the saved tank without running a retrospective simulation.
 // The caller commits the returned state only alongside a fresh decision.
 func Current(ctx context.Context, d Deps, from, now time.Time, prior store.Estimate, period time.Duration) (*Decision, store.Estimate, error) {
+	// Check freshness at the collector's precision even though the persisted
+	// thermal state advances in whole seconds.
+	observed := now
 	now = now.Truncate(time.Second)
 	if prior.At.After(now) {
 		return nil, prior, fmt.Errorf("engine: decision clock moved backwards")
@@ -59,12 +62,12 @@ func Current(ctx context.Context, d Deps, from, now time.Time, prior store.Estim
 	if staleAfter <= 0 {
 		staleAfter = MaxSampleGap
 	}
-	stale := now.Sub(last.At) > staleAfter
+	stale := observed.Sub(last.At) > staleAfter
 	until := state.At.Add(period)
 	// Do not extend an outstanding heating decision across a sampling outage.
 	for i := 1; i < len(a.samples); i++ {
 		before, after := a.samples[i-1].At, a.samples[i].At
-		if after.After(state.At) && after.Sub(before) > MaxSampleGap && before.Before(until) {
+		if after.After(state.At) && after.Sub(before) > min(staleAfter, MaxSampleGap) && before.Before(until) {
 			until = before
 		}
 	}

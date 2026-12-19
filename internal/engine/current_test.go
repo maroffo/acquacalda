@@ -129,3 +129,36 @@ func TestCurrentClosedGap(t *testing.T) {
 		t.Fatal("aggregate draw counted twice")
 	}
 }
+
+func TestCurrentExpiryAtPollBoundary(t *testing.T) {
+	samples := liveTrace(600)
+	at := drawTime.Add(-10 * time.Minute)
+	r := newLiveReplay(t, samples[:samples.index(at)+1], 0.85)
+	_, state := r.current(at, store.Estimate{})
+	boundary := at.Add(3 * r.deps.Config.Plug.PollInterval)
+	if dec, _ := r.current(boundary, state); dec.Stale {
+		t.Fatal("reading is still valid at exactly three poll intervals")
+	}
+	dec, next := r.current(boundary.Add(time.Millisecond), state)
+	if !dec.Stale || next != state {
+		t.Fatal("a late poll within the same second must mark the decision stale and preserve the checkpoint")
+	}
+}
+
+func TestCurrentResumedSampleCannotRestoreExpiredHeat(t *testing.T) {
+	samples := liveTrace(600)
+	at := drawTime.Add(-10 * time.Minute)
+	i := samples.index(at)
+	r := newLiveReplay(t, slices.Delete(samples, i+1, i+2), 0.85)
+	r.deps.Config.Plug.PollInterval = 10 * time.Second
+	_, state := r.current(at, store.Estimate{})
+	state.TankC, state.On = 50, true
+	expired, checkpoint := r.current(at.Add(45*time.Second), state)
+	if !expired.Stale || checkpoint != state {
+		t.Fatal("expected expired reading")
+	}
+	resumed, _ := r.current(at.Add(time.Minute), checkpoint)
+	if resumed.Stale || *resumed.TankC > *expired.TankC {
+		t.Fatal("recovery credited heat during stale readings")
+	}
+}
