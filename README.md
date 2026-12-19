@@ -103,11 +103,23 @@ swift test --build-system native --disable-xctest \
 
 Lo script firma il bundle ad hoc e lo lascia in `app/dist`. Apri il bundle per
 ottenere i permessi di macOS. L’app compare nella barra dei menu con una doccia e
-la temperatura del **serbatoio ombra**, arrotondata al grado più vicino
-(`evaluation.decision.tank_c`). È la stima di quanto sarebbe calda l’acqua se la
-presa seguisse le decisioni simulate. Non c’è una sonda nel serbatoio reale.
-Un orologio segnala una decisione vecchia, un triangolo indica che le docce
-pronte sono insufficienti. Lo stato si aggiorna ogni 30 secondi.
+la **stima corrente del serbatoio simulato** arrotondata al grado più vicino
+(`evaluation.decision.tank_c`). Il serbatoio reale è privo di sonda. L’app legge
+lo stato ogni 30 secondi.
+
+Al primo avvio il servizio parte dall’ultimo stacco del termostato osservato negli
+ultimi sette giorni. Da lì tiene conto delle dispersioni, del riscaldamento deciso
+in dry run e dei prelievi stimati allo stacco successivo. Ai riavvii riprende dalla
+stima salvata, se risale al massimo a sette giorni prima. Altrimenti cerca di nuovo uno
+stacco recente. In assenza di entrambi l’app attende il primo stacco utile.
+
+Il grafico ricostruisce invece lo storico. Può collocare un prelievo prima del
+momento in cui il servizio lo ha scoperto e simulare un riscaldamento anticipato.
+Per questo la temperatura alla fine del grafico può differire da quella in barra.
+
+Un orologio segnala una decisione vecchia, un triangolo indica docce insufficienti.
+Il punto interrogativo indica una **riserva incerta**. Il menu ne spiega il motivo
+e mostra solo le docce richieste finché la stima non torna attendibile.
 
 - **A casa** sospende la fascia diurna. L’app ricorda l’ultimo valore confermato
   dal servizio. Le modifiche fatte con altri client non sono visibili nel menu.
@@ -135,13 +147,12 @@ Senza permesso restano disponibili gli altri grafici e i comandi.
 
 Consenti le notifiche per ricevere un avviso per episodio quando il servizio non
 risponde da 5 minuti, la decisione è vecchia o le docce pronte sono insufficienti
-da 15 minuti fuori dalle fasce di risparmio.
+da 15 minuti consecutivi fuori dalle fasce di risparmio.
 
-Gli avvisi usano lo stato disponibile in quel momento. Il servizio può stimare
-un prelievo solo alla fine del ciclo di riscaldamento. Quando ricostruisce il
-passato, può quindi trovare un periodo con meno docce del richiesto che si era
-già concluso prima dello stacco. In questo caso il rapporto conta i minuti di
-deficit e l’app non invia un avviso retroattivo.
+Per l’avviso sulle docce serve una stima aggiornata e attendibile.
+Una lettura vecchia o incerta azzera il conteggio. Se l’avviso era
+già partito, l’interruzione da sola non lo fa ripetere. Un deficit ricostruito
+a posteriori nel rapporto non genera una notifica retroattiva.
 
 ### Come leggere i costi
 
@@ -246,11 +257,14 @@ Ogni comando accetta `-config <file>`; senza, usa il file predefinito.
   “(approssimato)” quando ci sono lacune. Le date sono `AAAA-MM-GG` in ora locale (`-to`
   include tutto quel giorno) o istanti RFC 3339 (`-to` escluso); `-json` stampa il
   risultato completo.
-- `run` legge la presa ogni `plug.poll_seconds`, ricalcola la decisione ogni 5 minuti sugli
-  ultimi 7 giorni (e subito dopo ogni modifica fatta dall’API), la salva e serve l’API.
-  Funziona solo con `mode` a `dry-run` e non manda mai comandi alla presa. Se la presa non
-  risponde da più di tre letture, la decisione è segnata come vecchia e non viene salvata.
-  Si ferma con Ctrl-C o SIGTERM.
+- `run` legge la presa ogni `plug.poll_seconds`. Ogni 5 minuti e dopo le modifiche
+  via API aggiorna sia la stima corrente sia il rapporto sugli ultimi 7 giorni.
+  Al cambio di stato della presa, all’inizio e alla fine del riscaldamento e
+  quando le letture diventano vecchie o riprendono, aggiorna la stima corrente.
+  Salva insieme ogni decisione valida e lo stato del serbatoio. Senza rinnovo,
+  il riscaldamento simulato dura al massimo 5 minuti e si interrompe all’ultima
+  lettura prima di una lacuna. Funziona solo in `dry-run` e la presa rimane in
+  sola lettura. Si ferma con Ctrl-C o SIGTERM.
 
 ### Con launchd
 
@@ -278,11 +292,11 @@ diversa da `none` e `same-origin`) e i corpi oltre 1 MiB.
 
 | Metodo | Percorso | Contenuto |
 |---|---|---|
-| GET | `/v1/status` | modalità, ultimo campione della presa (accesa, potenza), decisione di adesso dall’ultima valutazione (temperatura e docce del serbatoio ombra, docce richieste, motivo, `stale` se vecchia), kWh ed euro di oggi |
+| GET | `/v1/status` | modalità, ultimo campione della presa, decisione corrente in `evaluation.decision` (temperatura simulata, docce stimate e richieste, motivo, `stale`, `uncertain` e, se presente, `uncertainty`), kWh ed euro di oggi |
 | GET | `/v1/cycles?from&to` | cicli con inizio, fine, durata, kWh, euro, pausa prima, prelievo stimato |
 | GET | `/v1/series?from&to&step` | per ogni passo (`step` come `5m` o `1h`): potenza media, temperatura esterna, nuvole, pioggia, temperatura e presa del serbatoio ombra, soglia richiesta (`required_c`), docce richieste (`need`) e motivo (`need_reason`) |
 | GET | `/v1/daily?from&to` | `days` con una riga per giorno locale (`day`, mezzanotte RFC 3339), `real_kwh`, `real_eur`, `shadow_kwh`, `shadow_eur`, `baseline_kwh`, `saved_kwh`, `saved_eur`. Valori assenti a `null`. Il campo `approximate` segnala lacune nella simulazione. Condivide il limite di un calcolo alla volta con `report` |
-| GET | `/v1/report?from&to` | rapporto del dry run; senza parametri l’ultima valutazione; un solo calcolo alla volta (503 se ce n’è già uno) |
+| GET | `/v1/report?from&to` | ricostruzione storica del dry run, senza parametri l’ultimo rapporto calcolato, un solo calcolo alla volta (503 se ce n’è già uno) |
 | PUT | `/v1/calendar` | `{"from","to","events":[{"title","start","end"}]}`: sostituisce gli eventi salvati nel periodo (al massimo 31 giorni) |
 | PUT | `/v1/settings/at-home` | `{"on": true}` o `{"on": false}` |
 | POST | `/v1/heat-now` | accensione a mano per `manual_override_minutes` (in dry run vale per il serbatoio ombra) |
@@ -343,10 +357,15 @@ curl -s -X POST http://127.0.0.1:8765/v1/heat-now
   quelle richieste; contano solo fuori dalle fasce di risparmio (quando ne serve almeno una).
 - **Decisione vecchia** (`stale`): la presa non risponde da più di tre letture; l’ombra è
   lasciata raffreddare fino ad adesso e la decisione non viene salvata.
+- **Riserva incerta** (`uncertain`) indica che le letture possono nascondere un
+  prelievo. Il campo `uncertainty` vale `heating` durante un ciclo, `off` con presa
+  spenta o `gap` dopo un’interruzione fino al prossimo stacco. Le docce stimate
+  restano provvisorie. Anche a ciclo concluso, se mancano letture, il calore
+  prelevato si può solo approssimare.
 - **Motivi della decisione**: `manuale` (scalda adesso o accensione a mano), `carica
   settimanale`, `sotto il richiesto` (l’ombra è più fredda di quanto serve adesso o per
   preriscaldare), `isteresi` (continua a scaldare fino al margine), `pronto` (abbastanza
-  caldo), `fascia di risparmio` (nessuna doccia richiesta adesso).
+  caldo), `stima incerta` (riserva da confermare), `fascia di risparmio` (nessuna doccia richiesta adesso).
 - **Motivi delle docce richieste**: `vacanza`, `notte`, `giorno` (fascia diurna),
   `allenamento` (fascia diurna allungata), `trasferta` (una persona via: una doccia),
   `base`.

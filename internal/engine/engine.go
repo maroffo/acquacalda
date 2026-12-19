@@ -208,17 +208,19 @@ type Point struct {
 // means the samples stopped long before At: the shadow tank was then cooled from the last
 // sample to At with the heater off, and the decision must not be stored or acted upon.
 type Decision struct {
-	At         time.Time `json:"at"`
-	On         bool      `json:"on"`
-	Reason     string    `json:"reason"`
-	Stale      bool      `json:"stale"`
-	TankC      *float64  `json:"tank_c"`
-	InletC     *float64  `json:"inlet_c"`
-	Showers    *float64  `json:"showers"` // showers the shadow tank holds; nil when unbounded
-	Need       int       `json:"need"`
-	NeedReason string    `json:"need_reason"`
-	RequiredC  *float64  `json:"required_c"`
-	TargetC    *float64  `json:"target_c"`
+	Uncertain   bool      `json:"uncertain"`
+	Uncertainty string    `json:"uncertainty,omitempty"`
+	At          time.Time `json:"at"`
+	On          bool      `json:"on"`
+	Reason      string    `json:"reason"`
+	Stale       bool      `json:"stale"`
+	TankC       *float64  `json:"tank_c"`
+	InletC      *float64  `json:"inlet_c"`
+	Showers     *float64  `json:"showers"` // showers the shadow tank holds; nil when unbounded
+	Need        int       `json:"need"`
+	NeedReason  string    `json:"need_reason"`
+	RequiredC   *float64  `json:"required_c"`
+	TargetC     *float64  `json:"target_c"`
 }
 
 // Params maps the configuration to the policy parameters, with the schedule on loc's wall
@@ -740,11 +742,12 @@ func later(a, b time.Time) time.Time {
 	return b
 }
 
-// Cache holds the latest evaluation for concurrent readers.
+// Cache keeps the current decision independent from the retrospective report.
 type Cache struct {
-	mu  sync.RWMutex
-	res Result
-	ok  bool
+	current *Decision
+	mu      sync.RWMutex
+	res     Result
+	ok      bool
 }
 
 // Set replaces the cached result.
@@ -759,4 +762,18 @@ func (c *Cache) Get() (r Result, ok bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.res, c.ok
+}
+
+// SetCurrent publishes an immutable decision or clears it if evaluation failed.
+func (c *Cache) SetCurrent(dec *Decision) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.current = dec
+}
+
+// Current never falls back to a decision reconstructed from history.
+func (c *Cache) Current() *Decision {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.current
 }

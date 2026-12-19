@@ -42,6 +42,7 @@ type plugRequest struct {
 // GETACK for Appliance.System.All and Appliance.Control.Electricity. Anything else gets an
 // ERROR reply, and is recorded so the test can fail on it.
 type fakePlug struct {
+	idle     atomic.Bool
 	srv      *httptest.Server
 	mu       sync.Mutex
 	requests []plugRequest
@@ -106,6 +107,10 @@ func (f *fakePlug) handle(w http.ResponseWriter, r *http.Request) {
 	case h.Method == "GET" && h.Namespace == "Appliance.System.All":
 		reply("GETACK", `{"all":{"digest":{"togglex":[{"channel":0,"onoff":1,"lmTime":1}]}}}`)
 	case h.Method == "GET" && h.Namespace == "Appliance.Control.Electricity":
+		if f.idle.Load() {
+			reply("GETACK", `{"electricity":{"channel":0,"current":0,"voltage":2301,"power":0}}`)
+			return
+		}
 		reply("GETACK", `{"electricity":{"channel":0,"current":5390,"voltage":2301,"power":1240500}}`)
 	default:
 		reply("ERROR", `{"error":{"code":5000,"detail":"not supported by the fake"}}`)
@@ -283,11 +288,13 @@ type statusView struct {
 		EnoughData bool `json:"enough_data"`
 		Stale      bool `json:"stale"`
 		Decision   *struct {
-			At         time.Time `json:"at"`
-			On         bool      `json:"on"`
-			Reason     string    `json:"reason"`
-			NeedReason string    `json:"need_reason"`
-			TankC      *float64  `json:"tank_c"`
+			At          time.Time `json:"at"`
+			On          bool      `json:"on"`
+			Reason      string    `json:"reason"`
+			NeedReason  string    `json:"need_reason"`
+			TankC       *float64  `json:"tank_c"`
+			Uncertain   bool      `json:"uncertain"`
+			Uncertainty string    `json:"uncertainty"`
 		} `json:"decision"`
 	} `json:"evaluation"`
 }
@@ -540,4 +547,45 @@ func TestNewServiceHoldsAReadOnlyPlug(t *testing.T) {
 	if svc.pollEvery != cfg.Plug.PollInterval || svc.evalEvery != evaluateEvery || svc.window != evaluateWindow {
 		t.Errorf("service timing %v %v %v, want the configured poll interval, %v and %v", svc.pollEvery, svc.evalEvery, svc.window, evaluateEvery, evaluateWindow)
 	}
+}
+
+func TestRunningEstimateReportsOpenCycle(t *testing.T) {
+	plug := newFakePlug(t)
+	rs := startService(t, plug, history())
+	decision := rs.waitDecision("current decision", func(statusView) bool { return true }).Evaluation.Decision
+	if !decision.Uncertain || decision.Uncertainty != "heating" {
+		t.Fatalf("open cycle: %+v", decision)
+	}
+	state, err := rs.st.LatestEstimate(t.Context())
+	if err != nil || !state.At.Equal(decision.At) || state.Uncertainty != "heating" || state.TankC != *decision.TankC {
+		t.Fatalf("checkpoint: %+v %v", state, err)
+	}
+	plug.idle.Store(true)
+	rs.waitDecision("cutoff clears uncertainty before the next timer", func(s statusView) bool {
+		return !s.Evaluation.Decision.Uncertain && s.Evaluation.Decision.At.After(decision.At)
+	})
+	if err := rs.stop(); err != nil {
+		t.Fatal(err)
+	}
+	onlyReads(t, plug, 0)
+}
+
+func TestRecentSampleExpiresAfterFailedStartupRead(t *testing.T) {
+	plug := newFakePlug(t)
+	plug.failNext = 1 << 30
+	rs := startService(t, plug, history())
+	first := rs.waitDecision("recent stored sample", func(statusView) bool { return true })
+	if first.Evaluation.Stale {
+		t.Fatal("recent sample was stale on startup")
+	}
+	rs.waitDecision("stale input without waiting for the evaluation timer", func(s statusView) bool {
+		return s.Evaluation.Stale
+	})
+	if err := rs.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if rows := rs.decisions(); len(rows) != 1 {
+		t.Fatalf("want only the fresh startup decision, got %d", len(rows))
+	}
+	onlyReads(t, plug, 0)
 }

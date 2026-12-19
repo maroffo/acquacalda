@@ -55,6 +55,12 @@ CREATE TABLE IF NOT EXISTS decisions (
 	showers REAL,
 	floor INTEGER
 );
+CREATE TABLE IF NOT EXISTS estimate_state (
+ ts INTEGER PRIMARY KEY REFERENCES decisions(ts),
+ meter_cutoff INTEGER NOT NULL,
+ last_cutoff INTEGER NOT NULL,
+ uncertainty TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS errors (
 	ts INTEGER NOT NULL,
 	message TEXT NOT NULL
@@ -99,6 +105,18 @@ type Decision struct {
 	RequiredC *float64
 	Showers   *float64
 	Floor     *int
+	Estimate  *Estimate // optional checkpoint metadata, saved with the decision
+}
+
+// Estimate describes the running shadow immediately after a decision.
+// At, TankC and On are read from the corresponding decision row.
+type Estimate struct {
+	At          time.Time
+	TankC       float64
+	On          bool
+	MeterCutoff time.Time // last physical cutoff already accounted for
+	LastCutoff  time.Time // last simulated thermostat cutoff
+	Uncertainty string
 }
 
 // Store is the service database. It is safe for concurrent use.
@@ -379,8 +397,13 @@ func (s *Store) Overrides(ctx context.Context, from, to time.Time) ([]Override, 
 
 // InsertDecision stores a decision; a decision in the same second replaces the earlier one.
 func (s *Store) InsertDecision(ctx context.Context, d Decision) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO decisions (ts, mode, desired_on, reason, tank_c, required_c, showers, floor)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: begin decision: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.ExecContext(ctx, `
+  INSERT INTO decisions (ts, mode, desired_on, reason, tank_c, required_c, showers, floor)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (ts) DO UPDATE SET
 			mode = excluded.mode, desired_on = excluded.desired_on, reason = excluded.reason,
@@ -390,7 +413,37 @@ func (s *Store) InsertDecision(ctx context.Context, d Decision) error {
 	if err != nil {
 		return fmt.Errorf("store: insert decision: %w", err)
 	}
-	return nil
+	if state := d.Estimate; state != nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO estimate_state(ts,meter_cutoff,last_cutoff,uncertainty)
+   VALUES(?,?,?,?) ON CONFLICT(ts) DO UPDATE SET meter_cutoff=excluded.meter_cutoff,
+   last_cutoff=excluded.last_cutoff,uncertainty=excluded.uncertainty`,
+			d.At.Unix(), state.MeterCutoff.Unix(), state.LastCutoff.Unix(), state.Uncertainty)
+	} else {
+		_, err = tx.ExecContext(ctx, "DELETE FROM estimate_state WHERE ts=?", d.At.Unix())
+	}
+	if err != nil {
+		return fmt.Errorf("store: checkpoint: %w", err)
+	}
+	return tx.Commit()
+}
+
+// LatestEstimate skips decisions from older versions that used retrospective heat.
+// Zero time means that the running shadow has not been initialized yet.
+func (s *Store) LatestEstimate(ctx context.Context) (Estimate, error) {
+	var state Estimate
+	var ts, meter, cutoff int64
+	err := s.db.QueryRowContext(ctx, `SELECT e.ts,d.tank_c,d.desired_on,e.meter_cutoff,e.last_cutoff,e.uncertainty
+  FROM estimate_state e JOIN decisions d ON d.ts=e.ts ORDER BY e.ts DESC LIMIT 1`).Scan(&ts, &state.TankC, &state.On, &meter, &cutoff, &state.Uncertainty)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Estimate{}, nil
+	}
+	if err != nil {
+		return Estimate{}, fmt.Errorf("store: latest estimate: %w", err)
+	}
+	state.At = time.Unix(ts, 0)
+	state.MeterCutoff = time.Unix(meter, 0)
+	state.LastCutoff = time.Unix(cutoff, 0)
+	return state, nil
 }
 
 // LogError records an error message. Callers must not pass secrets.

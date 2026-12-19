@@ -195,10 +195,11 @@ func TestStatus(t *testing.T) {
 		EnoughData: true,
 		Start:      hm(4, 50),
 		End:        samples[len(samples)-1].At,
-		Decision: &engine.Decision{
-			At: hm(11, 59), On: false, Reason: "fascia di risparmio",
-			TankC: &tank, Showers: f64(2.1), Need: 0, NeedReason: "giorno",
-		},
+		Decision:   &engine.Decision{TankC: f64(75)},
+	})
+	h.cache.SetCurrent(&engine.Decision{
+		At: hm(11, 59), On: false, Reason: "fascia di risparmio",
+		TankC: &tank, Showers: f64(2.1), Need: 0, NeedReason: "giorno",
 	})
 
 	r := h.do(http.MethodGet, "/v1/status", "")
@@ -227,7 +228,7 @@ func TestStatus(t *testing.T) {
 func TestStatusStale(t *testing.T) {
 	for _, stale := range []bool{false, true} {
 		h := newHarness(t)
-		h.cache.Set(engine.Result{EnoughData: true, Decision: &engine.Decision{At: hm(11, 59), Reason: "pronto", Stale: stale}})
+		h.cache.SetCurrent(&engine.Decision{At: hm(11, 59), Reason: "pronto", Stale: stale})
 		got := decode[Status](t, h.do(http.MethodGet, "/v1/status", ""))
 		if got.Evaluation == nil || got.Evaluation.Stale != stale || got.Evaluation.Decision.Stale != stale {
 			t.Errorf("evaluation %+v, want stale %v", got.Evaluation, stale)
@@ -729,5 +730,23 @@ func TestSeriesDemand(t *testing.T) {
 	}
 	if !seen {
 		t.Fatal("no low-need points")
+	}
+}
+
+func TestStatusNeverSubstitutesReplay(t *testing.T) {
+	h := newHarness(t)
+	h.cache.Set(engine.Result{EnoughData: true, Decision: &engine.Decision{TankC: f64(74)}})
+	status := func() *EvaluationStatus { return decode[Status](t, h.do(http.MethodGet, "/v1/status", "")).Evaluation }
+	if ev := status(); ev != nil && ev.Decision != nil {
+		t.Fatal("replay leaked into status before current estimate")
+	}
+	h.cache.SetCurrent(&engine.Decision{TankC: f64(57), Uncertain: true, Uncertainty: "off"})
+	ev := status()
+	if ev == nil || ev.Decision == nil || !ev.Decision.Uncertain || ev.Decision.Uncertainty != "off" || *ev.Decision.TankC != 57 {
+		t.Fatal("missing current uncertainty")
+	}
+	replay := decode[engine.Result](t, h.do(http.MethodGet, "/v1/report", ""))
+	if *replay.Decision.TankC != 74 {
+		t.Fatal("current estimate changed the historical report")
 	}
 }

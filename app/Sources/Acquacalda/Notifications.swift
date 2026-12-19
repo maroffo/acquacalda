@@ -27,10 +27,8 @@ final class Notifications {
 
     func observe(online: Bool, decision: Decision?) async {
         if online { pending.remove(.offline) }
-        if let decision, !decision.stale {
-            pending.remove(.stale)
-            if !decision.isShort { pending.remove(.shortage) }
-        }
+        if let decision, !decision.stale { pending.remove(.stale) }
+        if decision?.indicator != .shortage { pending.remove(.shortage) }
         pending.formUnion(episodes.poll(online: online, decision: decision, now: Date()))
         await deliver()
     }
