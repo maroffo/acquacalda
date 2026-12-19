@@ -220,11 +220,18 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	if ok {
 		out.Plug = &PlugStatus{At: latest.At, On: latest.On, PowerW: latest.PowerW}
 	}
-	if res, ok := s.o.Cache.Get(); ok {
+	dec := s.o.Cache.Current()
+	if res, ok := s.o.Cache.Get(); ok || dec != nil {
 		out.Evaluation = &EvaluationStatus{
-			EnoughData: res.EnoughData, Message: res.Message, Warnings: res.Warnings,
-			Stale: res.Decision != nil && res.Decision.Stale,
-			Start: res.Start, End: res.End, Decision: res.Decision,
+			EnoughData: dec != nil, Warnings: res.Warnings,
+			Stale: dec != nil && dec.Stale,
+			Start: res.Start, End: res.End, Decision: dec,
+		}
+		if dec == nil {
+			out.Evaluation.Message = res.Message
+			if res.Message == "" {
+				out.Evaluation.Message = "Stima corrente non disponibile"
+			}
 		}
 	}
 	y, m, d := now.In(s.o.Location).Date()

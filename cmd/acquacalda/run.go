@@ -138,9 +138,10 @@ func (s *service) serve(ctx context.Context, ln net.Listener) error {
 	// The first evaluation waits for the collector's first read, so that after a downtime it
 	// does not judge the decision on the old samples alone.
 	firstRead := make(chan struct{})
+	meterChanged := make(chan struct{}, 1)
 	var wg sync.WaitGroup
-	wg.Go(func() { s.collect(ctx, firstRead) })
-	wg.Go(func() { s.evaluate(ctx, cache, kick, firstRead) })
+	wg.Go(func() { s.collect(ctx, firstRead, meterChanged) })
+	wg.Go(func() { s.evaluate(ctx, cache, kick, firstRead, meterChanged) })
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
 
@@ -163,10 +164,11 @@ func (s *service) serve(ctx context.Context, ln net.Listener) error {
 
 // collect stores one sample now and then one every poll interval. It closes firstRead after
 // the first attempt, successful or not.
-func (s *service) collect(ctx context.Context, firstRead chan<- struct{}) {
+func (s *service) collect(ctx context.Context, firstRead, changed chan<- struct{}) {
 	t := time.NewTicker(s.pollEvery)
 	defer t.Stop()
-	s.sample(ctx)
+	last, ok := s.sample(ctx)
+	stale := !ok
 	close(firstRead)
 	for {
 		select {
@@ -174,11 +176,28 @@ func (s *service) collect(ctx context.Context, firstRead chan<- struct{}) {
 			return
 		case <-t.C:
 		}
-		s.sample(ctx)
+		x, ok := s.sample(ctx)
+		if ok {
+			if !stale && x.On == last.On && (x.PowerW > engine.CycleThresholdW) == (last.PowerW > engine.CycleThresholdW) && x.At.Sub(last.At) <= engine.MaxSampleGap {
+				last = x
+				continue
+			}
+			last, stale = x, false
+		} else {
+			if stale || s.now().Sub(last.At) <= 3*s.cfg.Plug.PollInterval {
+				continue
+			}
+			stale = true
+		}
+		// Update the running estimate on transitions without re-running history.
+		select {
+		case changed <- struct{}{}:
+		default:
+		}
 	}
 }
 
-func (s *service) sample(ctx context.Context) {
+func (s *service) sample(ctx context.Context) (store.Sample, bool) {
 	at := s.now()
 	on, err := s.plug.State(ctx)
 	var r meross.Reading
@@ -187,67 +206,86 @@ func (s *service) sample(ctx context.Context) {
 	}
 	if err != nil {
 		s.fail(ctx, at, "lettura della presa", err)
-		return
+		return store.Sample{}, false
 	}
 	v, c := r.VoltageV, r.CurrentA
-	if err := s.store.InsertSample(ctx, store.Sample{At: at, On: on, PowerW: r.PowerW, VoltageV: &v, CurrentA: &c}); err != nil {
+	x := store.Sample{At: at, On: on, PowerW: r.PowerW, VoltageV: &v, CurrentA: &c}
+	if err := s.store.InsertSample(ctx, x); err != nil {
 		s.fail(ctx, at, "salvataggio del campione", err)
+		return store.Sample{}, false
 	}
+	return x, true
 }
 
-// evaluate evaluates after the collector's first read, then every evalEvery and whenever the
-// API changes an input.
-func (s *service) evaluate(ctx context.Context, cache *engine.Cache, kick, firstRead <-chan struct{}) {
+// Meter transitions refresh the decision immediately. Timers and API changes
+// also refresh the heavier historical report.
+func (s *service) evaluate(ctx context.Context, cache *engine.Cache, kick, firstRead, changed <-chan struct{}) {
 	select {
 	case <-ctx.Done():
 		return
 	case <-firstRead:
 	}
+	d := engine.Deps{Config: s.cfg, Store: s.store, Location: s.loc}
+	if s.weather != nil {
+		d.Outdoor = s.weather
+	}
 	t := time.NewTicker(s.evalEvery)
 	defer t.Stop()
+	report := true
 	for {
-		s.evaluateOnce(ctx, cache)
+		now := s.now()
+		s.updateCurrent(ctx, cache, d, now)
+		if report {
+			res, err := engine.Evaluate(ctx, d, now.Add(-s.window), now.Add(time.Second), now, nil)
+			if err != nil {
+				s.fail(ctx, now, "valutazione", err)
+			} else {
+				cache.Set(res)
+				for _, w := range res.Warnings {
+					s.log.Warn(w)
+				}
+			}
+		}
+		report = true
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		case <-kick:
+		case <-changed:
+			report = false
 		}
 	}
 }
 
-func (s *service) evaluateOnce(ctx context.Context, cache *engine.Cache) {
-	now := s.now()
-	d := engine.Deps{Config: s.cfg, Store: s.store, Location: s.loc}
-	if s.weather != nil {
-		d.Outdoor = s.weather
-	}
-	// The store keeps whole seconds: a sample taken earlier in the current second is stored at
-	// this second, so the period ends one second after now to include it.
-	res, err := engine.Evaluate(ctx, d, now.Add(-s.window), now.Add(time.Second), now, nil)
+// Save before publishing. Failed or stale decisions cannot authorize simulated heat.
+func (s *service) updateCurrent(ctx context.Context, cache *engine.Cache, d engine.Deps, now time.Time) {
+	prior, err := s.store.LatestEstimate(ctx)
 	if err != nil {
-		s.fail(ctx, now, "valutazione", err)
+		cache.SetCurrent(nil)
+		s.fail(ctx, now, "lettura della stima", err)
 		return
 	}
-	cache.Set(res)
-	for _, w := range res.Warnings {
-		s.log.Warn(w)
-	}
-	dec := res.Decision
-	if dec == nil {
+	dec, next, err := engine.Current(ctx, d, now.Add(-s.window), now, prior, s.evalEvery)
+	if err != nil {
+		cache.SetCurrent(nil)
+		s.fail(ctx, now, "stima corrente", err)
 		return
 	}
-	if dec.Stale {
-		s.log.Error("decisione non salvata: i campioni della presa si sono fermati", "ultimo_campione", res.DataEnd, "adesso", now)
-		return
+	if dec != nil && dec.Stale {
+		s.log.Error("decisione non salvata: i campioni della presa si sono fermati", "adesso", now)
+	} else if dec != nil {
+		err = s.store.InsertDecision(ctx, store.Decision{
+			At: dec.At, Mode: string(config.ModeDryRun), DesiredOn: dec.On, Reason: dec.Reason,
+			TankC: dec.TankC, RequiredC: dec.RequiredC, Showers: dec.Showers, Floor: &dec.Need, Estimate: &next,
+		})
+		if err != nil {
+			cache.SetCurrent(nil)
+			s.fail(ctx, now, "salvataggio della decisione", err)
+			return
+		}
 	}
-	floor := dec.Need
-	if err := s.store.InsertDecision(ctx, store.Decision{
-		At: now, Mode: string(config.ModeDryRun), DesiredOn: dec.On, Reason: dec.Reason,
-		TankC: dec.TankC, RequiredC: dec.RequiredC, Showers: dec.Showers, Floor: &floor,
-	}); err != nil {
-		s.fail(ctx, now, "salvataggio della decisione", err)
-	}
+	cache.SetCurrent(dec)
 }
 
 // fail logs an error and records it in the store, except while shutting down.

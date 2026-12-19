@@ -742,11 +742,12 @@ func later(a, b time.Time) time.Time {
 	return b
 }
 
-// Cache holds the latest evaluation for concurrent readers.
+// Cache keeps the current decision independent from the retrospective report.
 type Cache struct {
-	mu  sync.RWMutex
-	res Result
-	ok  bool
+	current *Decision
+	mu      sync.RWMutex
+	res     Result
+	ok      bool
 }
 
 // Set replaces the cached result.
@@ -761,4 +762,18 @@ func (c *Cache) Get() (r Result, ok bool) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 	return c.res, c.ok
+}
+
+// SetCurrent publishes an immutable decision or clears it if evaluation failed.
+func (c *Cache) SetCurrent(dec *Decision) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.current = dec
+}
+
+// Current never falls back to a decision reconstructed from history.
+func (c *Cache) Current() *Decision {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.current
 }
