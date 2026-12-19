@@ -14,6 +14,7 @@ final class Monitor {
     private let notifications = Notifications()
     private(set) var status: Status?
     private(set) var offline = false
+    private(set) var authenticationFailed = false
     private(set) var busy = false
     private(set) var atHome = UserDefaults.standard.bool(forKey: "atHome")
     private(set) var login = false
@@ -64,8 +65,16 @@ final class Monitor {
     private func refresh() async {
         revision += 1
         let request = revision
-        let latest = try? await client.status()
+        let latest: Status?
+        var denied = false
+        do {
+            latest = try await client.status()
+        } catch {
+            latest = nil
+            denied = (error as? ClientError)?.isAuthenticationFailure == true
+        }
         guard request == revision else { return }
+        authenticationFailed = denied
         status = latest
         offline = latest == nil
         await notifications.observe(online: !offline, decision: decision)

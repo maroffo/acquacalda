@@ -43,7 +43,9 @@ final class HistoryModel {
                 snapshot = Snapshot(span: selected, series: series, daily: daily)
             } catch {
                 if Task.isCancelled { return }
-                self.error = "Aggiornamento non riuscito. Riprova tra poco."
+                self.error = (error as? ClientError)?.isAuthenticationFailure == true
+                    ? "Accesso negato. Verifica il token API."
+                    : "Aggiornamento non riuscito. Riprova tra poco."
             }
             loading = false
             try? await Task.sleep(for: .seconds(300))

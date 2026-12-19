@@ -7,6 +7,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -57,6 +58,7 @@ type Weather interface {
 
 // Options configure a Server.
 type Options struct {
+	Token    string // shared bearer credential, required for every route
 	Config   config.Config
 	Store    Store
 	Weather  Weather          // nil: no outdoor temperature or weather; the inlet is the configured fallback
@@ -106,7 +108,7 @@ func New(o Options) *Server {
 	return s
 }
 
-// Handler returns the API handler with the loopback guard and the body cap.
+// Handler checks the loopback and browser guards before authentication and dispatch.
 func (s *Server) Handler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !loopbackHost(r.Host) {
@@ -115,6 +117,13 @@ func (s *Server) Handler() http.Handler {
 		}
 		if r.Header.Get("Origin") != "" || !sameSiteOrUser(r.Header.Get("Sec-Fetch-Site")) {
 			writeError(w, http.StatusForbidden, "richieste dal browser non ammesse")
+			return
+		}
+		headers := r.Header.Values("Authorization")
+		if len(headers) != 1 || !validToken(s.o.Token) ||
+			subtle.ConstantTimeCompare([]byte(headers[0]), []byte("Bearer "+s.o.Token)) != 1 {
+			w.Header().Set("WWW-Authenticate", "Bearer")
+			writeError(w, http.StatusUnauthorized, "autenticazione API richiesta")
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)

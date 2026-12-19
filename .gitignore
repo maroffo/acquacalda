@@ -12,3 +12,5 @@ bin/
 config.json
 quality_reports/reviews/
 .claude/
+
+api-auth/

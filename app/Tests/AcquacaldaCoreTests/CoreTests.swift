@@ -40,7 +40,8 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
 }
 
 @Test func requests() async throws {
-    let client = Client { request in
+    let client = Client(token: { String(repeating: "a", count: 64) }) { request in
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + String(repeating: "a", count: 64))
         let url = try #require(request.url)
         #expect(url.port == 8765)
         switch url.path {
@@ -180,7 +181,7 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
 }
 
 @Test func acknowledgedOverrideAndCalendar() async throws {
-    let client = Client { request in
+    let client = Client(token: { String(repeating: "a", count: 64) }) { request in
         if request.url?.path == "/v1/heat-now" {
             return (Data(#"{"start":"1970-01-01T00:00:00Z","end":"1970-01-01T02:00:00Z","source":"app"}"#.utf8), 200)
         }
@@ -197,7 +198,7 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
 }
 
 @Test func incompleteCalendarAcknowledgementAndByteLimit() async throws {
-    let client = Client { _ in (Data(#"{"events":0}"#.utf8), 200) }
+    let client = Client(token: { String(repeating: "a", count: 64) }) { _ in (Data(#"{"events":0}"#.utf8), 200) }
     let event = CalendarEvent(title: String(repeating: "🌊", count: 500), start: instant,
                               end: instant.addingTimeInterval(60))
     await #expect(throws: ClientError.invalidReply) {
@@ -239,4 +240,49 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
         """.utf8))
     #expect(d.isUncertain)
     #expect(d.indicator == .stale)
+}
+
+@Test func privateAPICredential() async throws {
+    let fm = FileManager.default
+    let directory = fm.temporaryDirectory.appending(path: UUID().uuidString)
+    let file = directory.appending(path: "token")
+    try fm.createDirectory(at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+    defer { try? fm.removeItem(at: directory) }
+    let client = Client(token: { try APIToken.read(directory: directory) }) { request in
+        let expected = request.httpMethod == "GET" ? "a" : "b"
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + String(repeating: expected, count: 64))
+        #expect(request.url?.query == nil)
+        return (Data(), 401)
+    }
+    await #expect(throws: ClientError.credential) { try await client.status() }
+    func write(_ value: String) throws {
+        try Data(value.utf8).write(to: file)
+        try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+    let first = String(repeating: "a", count: 64)
+    for invalid in ["", first, first+"\nextra", String(repeating: "x", count: 64)+"\n", first+"\r\n"] {
+        try write(invalid)
+        await #expect(throws: ClientError.credential) { try await client.status() }
+    }
+    try write(first + "\n")
+    await #expect(throws: ClientError.http(401)) { try await client.status() }
+    try write(String(repeating: "b", count: 64) + "\n")
+    await #expect(throws: ClientError.http(401)) { try await client.heatNow() }
+    try fm.setAttributes([.posixPermissions: 0o644], ofItemAtPath: file.path)
+    await #expect(throws: ClientError.credential) { try await client.status() }
+    try write(first + "\n")
+    try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+    await #expect(throws: ClientError.credential) { try await client.status() }
+    try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: directory.path)
+    let other = directory.appending(path: "original")
+    try fm.moveItem(at: file, to: other)
+    try fm.createSymbolicLink(at: file, withDestinationURL: other)
+    await #expect(throws: ClientError.credential) { try await client.status() }
+}
+
+@Test func distinguishesAuthenticationFromOutage() {
+    #expect(ClientError.credential.isAuthenticationFailure)
+    #expect(ClientError.http(401).isAuthenticationFailure)
+    #expect(!ClientError.http(503).isAuthenticationFailure)
+    #expect(!ClientError.calendarLimit.isAuthenticationFailure)
 }

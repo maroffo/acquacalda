@@ -79,7 +79,9 @@ mkdir -p ~/bin && cp bin/acquacalda ~/bin/
 ## App per macOS
 
 Servono macOS 27.3 o successivo, Swift 6.2 o successivo con Swift Charts e il servizio
-in esecuzione sulla porta locale predefinita (8765). Esegui questi comandi dalla radice del repository.
+in esecuzione sulla porta locale predefinita (8765). Aggiorna insieme servizio
+e app. Al primo avvio del servizio viene creato il [token API](#api) che l’app
+legge automaticamente. Esegui questi comandi dalla radice del repository.
 
 ```sh
 cd app
@@ -118,6 +120,7 @@ momento in cui il servizio lo ha scoperto e simulare un riscaldamento anticipato
 Per questo la temperatura alla fine del grafico può differire da quella in barra.
 
 Un orologio segnala una decisione vecchia, un triangolo indica docce insufficienti.
+Il lucchetto segnala un token mancante, illeggibile o rifiutato dal servizio.
 Il punto interrogativo indica una **riserva incerta**. Il menu ne spiega il motivo
 e mostra solo le docce richieste finché la stima non torna attendibile.
 
@@ -290,6 +293,28 @@ JSON (`{"error": "..."}`). Il servizio rifiuta le richieste con un `Host` che no
 loopback, quelle che arrivano da pagine web (intestazione `Origin`, o `Sec-Fetch-Site`
 diversa da `none` e `same-origin`) e i corpi oltre 1 MiB.
 
+Tutte le richieste richiedono una sola intestazione `Authorization: Bearer <token>`.
+Senza credenziali valide l’API risponde con HTTP 401. Al primo avvio `run` genera
+32 byte casuali e li scrive come 64 cifre esadecimali minuscole seguite da un
+ritorno a capo nel file `api-auth/token` accanto alla configurazione. Il token è
+indipendente dalla chiave Meross. Il servizio lo rilegge all’avvio e l’app prima
+di ogni richiesta. L’app cerca il file nella posizione predefinita.
+
+```text
+~/Library/Application Support/acquacalda/api-auth/token
+```
+
+La cartella `api-auth` deve avere permessi `0700` e il file `0600`. Entrambi
+devono appartenere all’utente che esegue il servizio e l’app. Se il token
+esistente ha formato o permessi errati, il servizio si ferma senza sovrascriverlo.
+Per sostituire una credenziale esposta, ferma il servizio, elimina soltanto
+`api-auth/token` e riavvia il servizio. Non inviare il token nei parametri
+dell’URL e non inserirlo nei log o nel repository.
+
+Il token identifica chi può leggere quel file. Altri processi dello stesso
+utente possono usarlo. HTTP locale con token non verifica l’identità del processo
+in ascolto sulla porta. Mantieni l’API su loopback.
+
 | Metodo | Percorso | Contenuto |
 |---|---|---|
 | GET | `/v1/status` | modalità, ultimo campione della presa, decisione corrente in `evaluation.decision` (temperatura simulata, docce stimate e richieste, motivo, `stale`, `uncertain` e, se presente, `uncertainty`), kWh ed euro di oggi |
@@ -306,12 +331,26 @@ con il `+` va scritto `%2B` (un `+` non codificato vale uno spazio), per esempio
 `2026-12-19T08:00:00%2B01:00`. Se manca `to` vale adesso; se manca `from` vale 24 ore prima
 di `to` (7 giorni per `report`). Un periodo dura al massimo 31 giorni.
 
+La funzione seguente passa l’intestazione a `curl` sullo standard input. Il
+token rimane fuori dagli argomenti del processo e dalla cronologia della shell.
+Gli ultimi due esempi modificano lo stato della simulazione.
+
 ```sh
-curl -s http://127.0.0.1:8765/v1/status
-curl -s 'http://127.0.0.1:8765/v1/cycles?from=2026-12-18T07:00:00Z&to=2026-12-19T07:00:00Z'
-curl -sG http://127.0.0.1:8765/v1/report --data-urlencode from=2026-12-18T00:00:00+01:00 --data-urlencode to=2026-12-19T00:00:00+01:00
-curl -s -X PUT -d '{"on": true}' http://127.0.0.1:8765/v1/settings/at-home
-curl -s -X POST http://127.0.0.1:8765/v1/heat-now
+acquacalda_api() {
+    local dir="$HOME/Library/Application Support/acquacalda"
+    local address
+    address=$(plutil -extract listen raw -o - "$dir/config.json") || return 1
+    local endpoint="$1"
+    shift
+    sed 's/^/Authorization: Bearer /' "$dir/api-auth/token" |
+        curl -q --noproxy '*' -fsS --header @- "$@" "http://$address/v1/$endpoint"
+}
+
+acquacalda_api status
+acquacalda_api 'cycles?from=2026-12-18T07:00:00Z&to=2026-12-19T07:00:00Z'
+acquacalda_api report -G --data-urlencode from=2026-12-18T00:00:00+01:00 --data-urlencode to=2026-12-19T00:00:00+01:00
+acquacalda_api settings/at-home -X PUT -d '{"on": true}'
+acquacalda_api heat-now -X POST
 ```
 
 ## Glossario

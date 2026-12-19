@@ -15,7 +15,8 @@ struct AcquacaldaApp: App {
             HStack(spacing: 3) {
                 Image(systemName: "shower")
                 Text(monitor.decision?.tankC.map { "\(Int($0.rounded()))°" } ?? "··°")
-                if monitor.offline { Image(systemName: "wifi.slash") }
+                if monitor.authenticationFailed { Image(systemName: "lock.fill") }
+                else if monitor.offline { Image(systemName: "wifi.slash") }
                 else if monitor.decision?.indicator == .stale { Image(systemName: "clock.badge.exclamationmark") }
                 else if monitor.decision?.indicator == .uncertain { Image(systemName: "questionmark.circle.fill") }
                 else if monitor.decision?.indicator == .shortage { Image(systemName: "exclamationmark.triangle.fill") }
@@ -118,6 +119,10 @@ private struct Controls: View {
                 Text("Presa \(Int(watts.rounded())) W · Oggi \(cost, format: .currency(code: "EUR"))")
                     .foregroundStyle(.secondary)
             }
+        } else if monitor.authenticationFailed {
+            Label("Accesso al servizio non riuscito", systemImage: "lock.fill")
+            Text("Verifica che il servizio sia aggiornato e che il token API sia leggibile.")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
         } else {
             Text(monitor.offline ? "Servizio non raggiungibile" : "Connessione in corso…")
         }
