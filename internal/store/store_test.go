@@ -496,3 +496,53 @@ func TestEventBoundaries(t *testing.T) {
 		}
 	}
 }
+
+func TestEstimateSurvivesRestartAndRollsBackWithDecision(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "state.sqlite")
+	s, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := Decision{At: at(1), Mode: "dry-run", TankC: f64(61), DesiredOn: true}
+	if err = s.InsertDecision(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.LatestEstimate(ctx); err != nil || !got.At.IsZero() {
+		t.Fatalf("legacy rows are not checkpoints: %+v %v", got, err)
+	}
+	d.At = at(2)
+	d.Estimate = &Estimate{MeterCutoff: at(0), LastCutoff: at(-1), Uncertainty: "heating"}
+	if err = s.InsertDecision(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	got, err := s.LatestEstimate(ctx)
+	if err != nil || !got.At.Equal(at(2)) || got.TankC != 61 || !got.On || got.Uncertainty != "heating" || !got.MeterCutoff.Equal(at(0)) || !got.LastCutoff.Equal(at(-1)) {
+		t.Fatalf("restart: %+v %v", got, err)
+	}
+	d.TankC = f64(58)
+	d.DesiredOn = false
+	if err = s.InsertDecision(ctx, d); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = s.db.Exec("DROP TABLE estimate_state"); err != nil {
+		t.Fatal(err)
+	}
+	d.At = at(3)
+	if err = s.InsertDecision(ctx, d); err == nil {
+		t.Fatal("expected write failure")
+	}
+	var total int
+	var last float64
+	if err = s.db.QueryRow("SELECT count(*), min(tank_c) FROM decisions").Scan(&total, &last); err != nil || total != 2 || last != 58 {
+		t.Fatalf("decision rollback: %v %v %v", total, last, err)
+	}
+}
