@@ -10,6 +10,7 @@ import (
 
 	"github.com/maroffo/acquacalda/internal/config"
 	"github.com/maroffo/acquacalda/internal/cycles"
+	"github.com/maroffo/acquacalda/internal/store"
 	"github.com/maroffo/acquacalda/internal/synth"
 )
 
@@ -117,4 +118,75 @@ func (r *liveReplay) compareHeating(drawWh float64) (normal, cautious heatingTri
 		trial.adjusted = trial.wh + (tk.CutoffC-trial.temp)*tk.CapacityWhPerK()
 	}
 	return normal, cautious
+}
+
+// A synthetic relay feeds power readings back to the next evaluation. A single
+// simulated on interval at the end exposes whether the thermostat is calling.
+func TestLiveRelayFeedback(t *testing.T) {
+	idle := fakeRelayTrace(t, 0)
+	draw := fakeRelayTrace(t, 3200)
+	last := len(draw.readings) - 1
+	if last < 1 || len(idle.readings) != last+1 || !slices.Equal(idle.readings[:last], draw.readings[:last]) {
+		t.Fatal("the draw should be unobservable while power is disconnected")
+	}
+	if idle.ready < 2 || draw.ready >= 2 || draw.estimate < 2 {
+		t.Fatalf("idle %.2f showers, after draw %.2f, estimated %.2f", idle.ready, draw.ready, draw.estimate)
+	}
+	for _, s := range draw.readings[:last] {
+		if s.On || s.PowerW != 0 {
+			t.Fatal("expected an unpowered test tank between anchor and probe")
+		}
+	}
+	if !draw.readings[last].On || draw.readings[last].PowerW <= CycleThresholdW || idle.readings[last].PowerW != 0 {
+		t.Fatal("the simulated on interval should reveal a demand for heat only in the draw case")
+	}
+	t.Logf("before synthetic probe: idle %.2f showers, after draw %.2f, estimated %.2f", idle.ready, draw.ready, draw.estimate)
+}
+
+type relayTrial struct {
+	readings        sampleTrace
+	ready, estimate float64
+}
+
+func fakeRelayTrace(t *testing.T, drawWh float64) relayTrial {
+	t.Helper()
+	// Use the common first cutoff as the known full state. Only the initial
+	// samples enter the store before the feedback loop starts.
+	r := newLiveReplay(t, liveTrace(0), 0.85)
+	start := r.full.Start
+	samples := slices.Clone(r.samples[:r.samples.index(start)+1])
+	cfg := r.deps.Config
+	tk := Params(cfg, r.deps.Location).Tank
+	inlet := cfg.Termometri.FallbackInletC
+	probe := drawTime.Add(20 * time.Minute)
+	dt := cfg.Plug.PollInterval
+	temp := tk.CutoffC
+	var trial relayTrial
+	var enabled, heating bool
+	for at := start.Add(dt); !at.After(probe); at = at.Add(dt) {
+		heating = heating || temp <= tk.CutoffC-cfg.Tank.ThermostatBandK
+		powered := enabled || at.Equal(probe)
+		sample := store.Sample{At: at, On: powered}
+		if powered && heating {
+			sample.PowerW = tk.HeaterW
+		}
+		trial.readings = append(trial.readings, sample)
+		if at.Equal(probe) {
+			break
+		}
+		samples = append(samples, sample)
+		r.deps.Store = samples
+		decision := r.at(at).Decision
+		trial.estimate = *decision.Showers
+		enabled = decision.On
+		if tk.HeatWh(temp, sample.PowerW, dt) < sample.PowerW*dt.Hours() {
+			heating = false
+		}
+		temp = tk.Step(temp, sample.PowerW, dt)
+		if at.Equal(drawTime) {
+			temp = tk.Draw(temp, drawWh, inlet)
+		}
+	}
+	trial.ready = tk.Showers(temp, inlet)
+	return trial
 }
