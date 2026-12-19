@@ -3,7 +3,7 @@
 
 # acquacalda, fase 2: app per macOS
 
-Stato: **attivo**: via di Max il 19/12; lo sviluppo prosegue con Codex a partire da questo piano. Si appoggia al servizio della fase 1 (piano
+Stato: **implementato, in attesa di revisione**. Si appoggia al servizio della fase 1 (piano
 `2026-12-19_acquacalda.md`, pull request #1). Ramo `feat/swiftui-app`, che parte da `feat/dry-run-service`.
 
 ## Obiettivo
@@ -38,6 +38,7 @@ Tabella in sola aggiunta.
 | 18 | Storico di 30 giorni | Integrare l’inizio della serie con il rapporto richiesto per il periodo | La cache copre al massimo sette giorni | Il servizio estende la cache |
 | 19 | Calendario | Preferenza per identificativo, Family solo se univoco al primo uso | Evitare sostituzioni accidentali se un calendario scompare | Si supportano più calendari |
 | 20 | Episodi | Una lettura ignota interrompe il conteggio del deficit senza riarmare un avviso già spedito | Evita nuovi avvisi dopo un’interruzione breve | Cambiano le regole |
+| 21 | Verifica visiva | Acquisire le viste SwiftUI in una finestra di prova privata con dati locali ed eventi sintetici | macOS non permette la cattura diretta delle finestre in questa sessione | Disponibile il permesso di cattura |
 
 ## Architettura
 
@@ -52,11 +53,11 @@ Tabella in sola aggiunta.
 
 - [x] 1. Servizio aggiornato e riavviato in dry run. Test Go verdi, stato non vecchio, campi della serie e giorni verificati via HTTP.
 - [x] 2. Pacchetto e client pronti. Test Swift superati per JSON, richieste, vincoli del calendario e avvisi.
-- [x] 3. Menu compilato, indicatori provati con i test. Verifica visiva nel bundle al punto 7.
-- [x] 4. Grafici e tabelle compilati. Test superati per intervalli mancanti, fasce, eventi sovrapposti e serie storica. Schermate al punto 7.
-- [x] 5. Ponte EventKit compilato e scelta del calendario coperta dai test. Verifica del permesso e della ricevuta nel bundle al punto 7.
+- [x] 3. Menu compilato, indicatori provati con i test. Menu verificato in una finestra di prova. Accensione manuale verificata nel test end-to-end con presa finta.
+- [x] 4. Grafici e tabelle compilati. Test superati per intervalli mancanti, fasce, eventi sovrapposti e serie storica. Viste controllate a 24 ore e 7 giorni in chiaro e scuro, anche a 30 giorni.
+- [x] 5. Ponte EventKit compilato e scelta del calendario coperta dai test. Dopo la richiesta di accesso del bundle, il conteggio in sola lettura ha confermato la presenza di eventi futuri.
 - [x] 6. Avvisi collegati a UserNotifications. Soglie, interruzione e riarmo verificati con un orologio sintetico senza fermare il servizio.
-- [ ] 7. `build-app.sh`, README. Risultato: `app/build-app.sh` produce un'app che si apre e chiede il permesso del calendario.
+- [x] 7. Bundle di rilascio firmato ad hoc e avviato da `app/dist`. Verificati il permesso e l’arrivo di eventi nel database locale. README aggiornato.
 
 ## Verifica
 
@@ -85,7 +86,16 @@ prima di dichiararla finita.
 - Il rapporto storico contiene il numero di docce ma non il motivo. Per i punti precedenti alla cache la tabella indica n.d. Il meteo di Termometri è già espresso in percentuale per le nuvole.
 - Non esiste un GET degli eventi. Per le bande si interroga EventKit sul passato e per l’invio si verifica il conteggio nella risposta del PUT.
 - Gli avvisi possono maturare mentre si attende il permesso. Restano in attesa fino alla risposta e vengono scartati se il problema si risolve.
+- La cattura dello schermo e l’automazione tramite Accessibilità sono state negate. Verificati separatamente l’avvio del bundle e il disegno delle viste. Nessuna immagine nel repository.
 
 ## Outcomes & Retrospective
 
-(da compilare alla chiusura)
+Il servizio aggiornato risponde in dry run. L’app legge lo stato e i grafici, invia gli eventi del calendario
+scelto e offre i comandi della simulazione. La verifica di `make check`, `make test-e2e` e `make vuln` è riuscita.
+Compilazione Swift, 11 test, compilazione di rilascio e verifica della firma riusciti con il motore nativo.
+
+Le immagini delle viste non mostrano sovrapposizioni o assi tagliati. I dati dei costi dipendono dal primo
+stacco nel periodo scelto, mentre il grafico del serbatoio usa la cache recente. La distinzione è nel README.
+La prova non ha registrato l’app tra gli elementi di login e non ha interrotto la raccolta per generare una
+notifica reale. Restano da verificare la consegna di una notifica di sistema e l’apertura al login.
+Nessuna modifica alla politica o al comando della presa. Il merge resta al proprietario.
