@@ -1,0 +1,105 @@
+// ABOUTME: Main actor state shared by the status item, popover and chart window.
+// ABOUTME: Serializes user commands and remembers only confirmed changes to the home setting.
+
+import AcquacaldaCore
+import Foundation
+import Observation
+import ServiceManagement
+
+@MainActor @Observable
+final class Monitor {
+    let client = Client()
+    let history = HistoryModel()
+    let calendar: CalendarBridge
+    private let notifications = Notifications()
+    private(set) var status: Status?
+    private(set) var offline = false
+    private(set) var busy = false
+    private(set) var atHome = UserDefaults.standard.bool(forKey: "atHome")
+    private(set) var login = false
+    private(set) var loginNote: String?
+    private(set) var feedback: String?
+    var decision: Decision? { status?.evaluation?.decision }
+
+    init() {
+        calendar = CalendarBridge(client: client, history: history)
+        Task {
+            await calendar.start()
+            await notifications.authorize()
+        }
+        let defaults = UserDefaults.standard
+        if !defaults.bool(forKey: "loginConfigured") && SMAppService.mainApp.status == .notRegistered {
+            setLogin(true)
+        } else {
+            readLogin()
+        }
+        Task {
+            while !Task.isCancelled {
+                await refresh()
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
+    }
+
+    private func readLogin() {
+        let state = SMAppService.mainApp.status
+        login = state == .enabled || state == .requiresApproval
+        loginNote = state == .requiresApproval ? "Autorizza l’app in Elementi login." : nil
+    }
+
+    func setLogin(_ enabled: Bool) {
+        do {
+            if enabled { try SMAppService.mainApp.register() }
+            else { try SMAppService.mainApp.unregister() }
+            UserDefaults.standard.set(true, forKey: "loginConfigured")
+            readLogin()
+        } catch {
+            readLogin()
+            loginNote = "Verifica Elementi login nelle impostazioni."
+        }
+    }
+
+    private var revision = 0
+
+    private func refresh() async {
+        revision += 1
+        let request = revision
+        let latest = try? await client.status()
+        guard request == revision else { return }
+        status = latest
+        offline = latest == nil
+        await notifications.observe(online: !offline, decision: decision)
+    }
+
+    func changeHome(_ enabled: Bool) {
+        command {
+            try await self.client.setAtHome(enabled)
+            self.atHome = enabled
+            UserDefaults.standard.set(enabled, forKey: "atHome")
+            return enabled ? "Fascia diurna disattivata." : "Fascia diurna ripristinata."
+        }
+    }
+
+    func heat() {
+        command {
+            let end = try await self.client.heatNow()
+            return "Simulazione attiva fino alle " + end.formatted(date: .omitted, time: .shortened)
+        }
+    }
+
+    private func command(_ action: @escaping @MainActor () async throws -> String) {
+        guard !busy, status?.mode == "dry-run" else { return }
+        busy = true
+        feedback = nil
+        Task {
+            do {
+                feedback = try await action()
+                try await Task.sleep(for: .seconds(1))
+            } catch {
+                feedback = "Comando non confermato. Verifica il servizio."
+            }
+            await refresh()
+            busy = false
+        }
+    }
+}

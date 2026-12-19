@@ -594,3 +594,17 @@ func TestTimelineWithUnevenSteps(t *testing.T) {
 		t.Errorf("timeline at minutes %v, want %v", got, want)
 	}
 }
+
+func TestDailyBuckets(t *testing.T) {
+	loc := rome(t)
+	midnight := time.Date(2030, 3, 31, 0, 0, 0, 0, loc)
+	start := midnight.Add(-30 * time.Second)
+	end := midnight.AddDate(0, 0, 1)
+	p := testParams(loc)
+	for _, always := range []bool{false, true} {
+		r := Simulate(p, Inputs{Start: start, End: end, Inlet: constInlet(10), InitialC: 50, AlwaysOn: always, Manual: []schedule.Interval{{Start: start, End: end}}})
+		if len(r.Days) != 2 || !r.Days[1].Day.Equal(midnight) || math.Abs(r.Days[0].EnergyWh-p.Tank.HeaterW/120) > 1e-9 || math.Abs(r.Days[0].EnergyWh+r.Days[1].EnergyWh-r.EnergyWh) > 1e-8 || r.Days[1].FinalC != r.FinalC {
+			t.Fatalf("daily buckets: %+v", r.Days)
+		}
+	}
+}

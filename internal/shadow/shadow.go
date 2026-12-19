@@ -46,11 +46,18 @@ type ColdShower struct {
 
 // Point is the shadow state at At, before that step's heating and draws.
 type Point struct {
-	At        time.Time
-	TankC     float64
-	RequiredC float64 // -Inf when nothing is required within the policy horizon
-	On        bool
-	Need      int
+	At         time.Time
+	TankC      float64
+	RequiredC  float64 // -Inf when nothing is required within the policy horizon
+	On         bool
+	Need       int
+	NeedReason string
+}
+
+// Day holds heat actually delivered during one local day and the closing tank state.
+type Day struct {
+	Day              time.Time
+	EnergyWh, FinalC float64
 }
 
 // Report summarizes a run. EnergyWh is the heat the shadow heater actually put into the
@@ -63,6 +70,7 @@ type Report struct {
 	ColdShowers      []ColdShower
 	DeficitMinutes   int // minutes with a shower floor above zero and fewer showers in the tank
 	Timeline         []Point
+	Days             []Day
 	Gaps             []schedule.Interval
 	FinalC           float64   // tank temperature at End
 	FinalOn          bool      // the last decision of the run; false for an empty run
@@ -99,6 +107,10 @@ func Simulate(p policy.Params, in Inputs) Report {
 	var onHours float64
 	var deficit time.Duration
 	nextPoint := in.Start
+	loc := p.Rules.Loc()
+	y, m, day := in.Start.In(loc).Date()
+	midnight := time.Date(y, m, day, 0, 0, 0, 0, loc)
+	nextDay := midnight.AddDate(0, 0, 1)
 
 	for t := in.Start; t.Before(in.End); t = t.Add(step) {
 		dt := min(step, in.End.Sub(t))
@@ -119,27 +131,41 @@ func Simulate(p policy.Params, in Inputs) Report {
 		commanded = d.On
 
 		if !t.Before(nextPoint) {
-			r.Timeline = append(r.Timeline, Point{At: t, TankC: temp, RequiredC: d.RequiredC, On: d.On, Need: d.Need.Showers})
+			r.Timeline = append(r.Timeline, Point{At: t, TankC: temp, RequiredC: d.RequiredC, On: d.On, Need: d.Need.Showers, NeedReason: d.Need.Reason})
 			nextPoint = nextPoint.Add(timelineEvery)
 		}
 		if d.Need.Showers > 0 && tk.Showers(temp, inlet) < float64(d.Need.Showers) {
 			deficit += dt
 		}
 
+		power := 0.0
+		if heating {
+			power = tk.HeaterW
+		}
+		heat := tk.HeatWh(temp, power, dt)
+		// Split the accounting at midnight without moving a policy step or a draw.
+		end := t.Add(dt)
+		remaining := heat
+		for nextDay.Before(end) {
+			partial := tk.HeatWh(temp, power, nextDay.Sub(t))
+			closing := tk.Step(temp, power, nextDay.Sub(t))
+			for i := next; i < len(draws) && draws[i].At.Before(nextDay); i++ {
+				closing = tk.Draw(closing, draws[i].EnergyWh, inlet)
+			}
+			r.record(midnight, partial-(heat-remaining), closing)
+			remaining = heat - partial
+			midnight = nextDay
+			nextDay = midnight.AddDate(0, 0, 1)
+		}
 		if heating && tk.HeaterW > 0 {
-			heat := tk.HeatWh(temp, tk.HeaterW, dt)
 			r.EnergyWh += heat
 			onHours += heat / tk.HeaterW
 			if heat < tk.HeaterW*dt.Hours() {
-				lastCutoff = t.Add(dt) // the thermostat stopped the heater during this step
+				lastCutoff = end
 				resting = true
 			}
-			temp = tk.Step(temp, tk.HeaterW, dt)
-		} else {
-			temp = tk.Step(temp, 0, dt)
 		}
-
-		end := t.Add(dt) // never after in.End: draws at or after the end stay out
+		temp = tk.Step(temp, power, dt)
 		for ; next < len(draws) && draws[next].At.Before(end); next++ {
 			dr := draws[next]
 			r.DrawWh += dr.EnergyWh
@@ -147,6 +173,11 @@ func Simulate(p policy.Params, in Inputs) Report {
 				r.ColdShowers = append(r.ColdShowers, ColdShower{At: dr.At, DrawWh: dr.EnergyWh, AvailableWh: avail})
 			}
 			temp = tk.Draw(temp, dr.EnergyWh, inlet)
+		}
+		r.record(midnight, remaining, temp)
+		if end.Equal(nextDay) {
+			midnight = nextDay
+			nextDay = midnight.AddDate(0, 0, 1)
 		}
 	}
 
@@ -194,4 +225,13 @@ func minTime(a, b time.Time) time.Time {
 		return a
 	}
 	return b
+}
+
+func (r *Report) record(day time.Time, heat, temp float64) {
+	if len(r.Days) == 0 || r.Days[len(r.Days)-1].Day != day {
+		r.Days = append(r.Days, Day{Day: day})
+	}
+	d := &r.Days[len(r.Days)-1]
+	d.EnergyWh += heat
+	d.FinalC = temp
 }

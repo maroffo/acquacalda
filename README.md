@@ -16,8 +16,9 @@ possibile.
 
 ## Stato
 
-Fase 1: solo dry run. Il servizio raccoglie i dati e calcola le decisioni, ma non comanda
-la presa: un serbatoio “ombra” simulato mostra cosa sarebbe successo. Il comando reale
+La fase 2 aggiunge l’app per la barra dei menu. Il servizio resta in **dry run**,
+raccoglie i dati e calcola le decisioni senza comandare la presa. Un serbatoio
+“ombra” simulato mostra cosa sarebbe successo. Il comando reale
 della presa arriverà solo dopo aver valutato i risultati del dry run.
 
 ## Requisiti
@@ -74,6 +75,84 @@ Per installarlo dove lo cerca l’esempio di launchd:
 ```sh
 mkdir -p ~/bin && cp bin/acquacalda ~/bin/
 ```
+
+## App per macOS
+
+Servono macOS 27.3 o successivo, Swift 6.2 o successivo con Swift Charts e il servizio
+in esecuzione sulla porta locale predefinita (8765). Esegui questi comandi dalla radice del repository.
+
+```sh
+cd app
+swift build
+swift test
+./build-app.sh
+open dist/Acquacalda.app
+```
+
+Con i Command Line Tools e l’SDK 27.0, il motore predefinito di SwiftPM rifiuta il
+minimo 27.3. Per la compilazione di rilascio lo script seleziona automaticamente il
+motore nativo. In questo ambiente compila e prova il pacchetto con i comandi seguenti.
+
+```sh
+swift build --build-system native
+frameworks="$(xcode-select -p)/Library/Developer/Frameworks"
+swift test --build-system native --disable-xctest \
+  -Xswiftc -F -Xswiftc "$frameworks" \
+  -Xlinker -F -Xlinker "$frameworks" -Xlinker -rpath -Xlinker "$frameworks"
+```
+
+Lo script firma il bundle ad hoc e lo lascia in `app/dist`. Apri il bundle per
+ottenere i permessi di macOS. L’app compare nella barra dei menu con una doccia e
+la temperatura del **serbatoio ombra**, arrotondata al grado più vicino
+(`evaluation.decision.tank_c`). È la stima di quanto sarebbe calda l’acqua se la
+presa seguisse le decisioni simulate. Non c’è una sonda nel serbatoio reale.
+Un orologio segnala una decisione vecchia, un triangolo indica che le docce
+pronte sono insufficienti. Lo stato si aggiorna ogni 30 secondi.
+
+- **A casa** sospende la fascia diurna. L’app ricorda l’ultimo valore confermato
+  dal servizio. Le modifiche fatte con altri client non sono visibili nel menu.
+- **Scalda adesso** avvia due ore di riscaldamento nella sola simulazione. La presa
+  non riceve comandi.
+- **Apri all’accesso** è attivo per impostazione predefinita. Se macOS richiede
+  l’approvazione, controlla Elementi login nelle Impostazioni di Sistema.
+- **Apri grafici** mostra potenza e meteo, serbatoio, calendario e costi per
+  24 ore, 7 giorni o 30 giorni. I dati si aggiornano all’apertura e ogni 5 minuti
+  con la finestra aperta. Passa il puntatore sui grafici per leggere i valori o
+  scegli la tabella. Lo sfondo evidenzia i periodi senza docce richieste.
+  La soglia richiesta può essere negativa se c’è ancora molto tempo per scaldare.
+- **Esci** chiude l’app. Il servizio continua a funzionare con gli ultimi eventi ricevuti.
+
+### Calendario e avvisi
+
+Al primo avvio macOS chiede l’accesso completo ai calendari. Scegli un calendario
+nella finestra dei grafici. Se esiste un solo calendario chiamato “Family”, l’app
+lo seleziona automaticamente. L’app legge gli eventi passati per disegnare le bande.
+Invia al servizio locale solo titolo, inizio e fine degli eventi che si sovrappongono
+ai prossimi 30 giorni, all’avvio, ogni ora e a ogni modifica. Il servizio li conserva
+nel proprio database e sostituisce quelli del periodo a ogni invio.
+**Sincronizza** ripete l’invio e mostra quanti eventi ha ricevuto il servizio.
+Senza permesso restano disponibili gli altri grafici e i comandi.
+
+Consenti le notifiche per ricevere un avviso per episodio quando il servizio non
+risponde da 5 minuti, la decisione è vecchia o le docce pronte sono insufficienti
+da 15 minuti fuori dalle fasce di risparmio.
+
+Gli avvisi usano lo stato disponibile in quel momento. Il servizio può stimare
+un prelievo solo alla fine del ciclo di riscaldamento. Quando ricostruisce il
+passato, può quindi trovare un periodo con meno docce del richiesto che si era
+già concluso prima dello stacco. In questo caso il rapporto conta i minuti di
+deficit e l’app non invia un avviso retroattivo.
+
+### Come leggere i costi
+
+Le barre mostrano il costo misurato, quello del serbatoio ombra e il risparmio
+rispetto al sempre acceso simulato, a parità di calore finale. Ogni giorno locale
+tiene conto della variazione di calore accumulato dalla mezzanotte precedente.
+I giorni ai bordi possono essere parziali. Il consumo reale include tutte le letture
+disponibili nel periodo. Come nel rapporto, la simulazione dei costi parte dal primo
+stacco del termostato nel periodo scelto. Cambiando periodo può quindi cambiare anche
+la stima di uno stesso giorno. La serie del serbatoio usa la valutazione più recente
+e, per i dati più vecchi di una settimana, il rapporto storico.
 
 ## Configurazione
 
@@ -201,7 +280,8 @@ diversa da `none` e `same-origin`) e i corpi oltre 1 MiB.
 |---|---|---|
 | GET | `/v1/status` | modalità, ultimo campione della presa (accesa, potenza), decisione di adesso dall’ultima valutazione (temperatura e docce del serbatoio ombra, docce richieste, motivo, `stale` se vecchia), kWh ed euro di oggi |
 | GET | `/v1/cycles?from&to` | cicli con inizio, fine, durata, kWh, euro, pausa prima, prelievo stimato |
-| GET | `/v1/series?from&to&step` | per ogni passo (`step` come `5m` o `1h`): potenza media, temperatura esterna, nuvole, pioggia, temperatura e presa del serbatoio ombra |
+| GET | `/v1/series?from&to&step` | per ogni passo (`step` come `5m` o `1h`): potenza media, temperatura esterna, nuvole, pioggia, temperatura e presa del serbatoio ombra, soglia richiesta (`required_c`), docce richieste (`need`) e motivo (`need_reason`) |
+| GET | `/v1/daily?from&to` | `days` con una riga per giorno locale (`day`, mezzanotte RFC 3339), `real_kwh`, `real_eur`, `shadow_kwh`, `shadow_eur`, `baseline_kwh`, `saved_kwh`, `saved_eur`. Valori assenti a `null`. Il campo `approximate` segnala lacune nella simulazione. Condivide il limite di un calcolo alla volta con `report` |
 | GET | `/v1/report?from&to` | rapporto del dry run; senza parametri l’ultima valutazione; un solo calcolo alla volta (503 se ce n’è già uno) |
 | PUT | `/v1/calendar` | `{"from","to","events":[{"title","start","end"}]}`: sostituisce gli eventi salvati nel periodo (al massimo 31 giorni) |
 | PUT | `/v1/settings/at-home` | `{"on": true}` o `{"on": false}` |

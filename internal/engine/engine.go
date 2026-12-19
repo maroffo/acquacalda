@@ -68,6 +68,7 @@ type Deps struct {
 
 // Result is an evaluation over [From, To). Shadow fields are empty when EnoughData is false.
 type Result struct {
+	Days       []Day     `json:"-"`
 	From       time.Time `json:"from"`
 	To         time.Time `json:"to"`
 	EnoughData bool      `json:"enough_data"`
@@ -195,11 +196,12 @@ type ColdShower struct {
 
 // Point is the primary shadow state every 5 minutes.
 type Point struct {
-	At        time.Time `json:"at"`
-	TankC     float64   `json:"tank_c"`
-	RequiredC *float64  `json:"required_c"` // nil when nothing is required within the horizon
-	On        bool      `json:"on"`
-	Need      int       `json:"need"`
+	At         time.Time `json:"at"`
+	TankC      float64   `json:"tank_c"`
+	RequiredC  *float64  `json:"required_c"` // nil when nothing is required within the horizon
+	On         bool      `json:"on"`
+	Need       int       `json:"need"`
+	NeedReason string    `json:"-"`
 }
 
 // Decision is what the policy decides at At, from the primary shadow's final state. Stale
@@ -412,6 +414,10 @@ func cycleViews(a analysis, tariff float64) []Cycle {
 // simulated and is the primary run. Without a cycle ended by the thermostat cutoff there is no
 // known tank state to start from: the Result then says so, with no error.
 func Evaluate(ctx context.Context, d Deps, from, to, now time.Time, etas []float64) (Result, error) {
+	return evaluate(ctx, d, from, to, now, etas, false)
+}
+
+func evaluate(ctx context.Context, d Deps, from, to, now time.Time, etas []float64, daily bool) (Result, error) {
 	if !to.After(from) {
 		return Result{}, fmt.Errorf("engine: empty period [%v, %v)", from, to)
 	}
@@ -430,6 +436,9 @@ func Evaluate(ctx context.Context, d Deps, from, to, now time.Time, etas []float
 		Samples: len(a.samples),
 		Cycles:  cycleViews(a, tariff),
 		Draws:   []Draw{}, Gaps: []Interval{}, Shadows: []Shadow{}, Timeline: []Point{},
+	}
+	if daily {
+		res.Days = meterDays(a.samples, from, to, Params(cfg, d.Location).Rules.Loc(), tariff)
 	}
 	if len(a.samples) > 0 {
 		res.DataStart, res.DataEnd = a.samples[0].At, a.samples[len(a.samples)-1].At
@@ -517,6 +526,9 @@ func Evaluate(ctx context.Context, d Deps, from, to, now time.Time, etas []float
 		primary := eta == cfg.Tank.UsableFraction
 		res.Shadows = append(res.Shadows, cmp.shadowView(rep, eta, primary))
 		if primary {
+			if daily {
+				compareDays(res.Days, alwaysOn.Days, rep.Days, capacity, tariff)
+			}
 			res.Timeline = timeline(rep.Timeline)
 			res.Decision = decide(p, rep, now, end, stale, inlet, manual, sched)
 		}
@@ -683,7 +695,7 @@ func cool(tk tank.Params, tempC float64, from, to time.Time) float64 {
 func timeline(points []shadow.Point) []Point {
 	out := make([]Point, len(points))
 	for i, p := range points {
-		out[i] = Point{At: p.At, TankC: p.TankC, RequiredC: finite(p.RequiredC), On: p.On, Need: p.Need}
+		out[i] = Point{At: p.At, TankC: p.TankC, RequiredC: finite(p.RequiredC), On: p.On, Need: p.Need, NeedReason: p.NeedReason}
 	}
 	return out
 }

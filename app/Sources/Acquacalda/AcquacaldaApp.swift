@@ -1,0 +1,107 @@
+// ABOUTME: Menu bar application with a single on-demand history window.
+// ABOUTME: The label shows estimated temperature and distinguishes stale or insufficient supply.
+
+import AcquacaldaCore
+import SwiftUI
+
+@main
+struct AcquacaldaApp: App {
+    private let monitor = Monitor()
+
+    var body: some Scene {
+        MenuBarExtra {
+            Controls(monitor: monitor)
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: "shower")
+                Text(monitor.decision?.tankC.map { "\(Int($0.rounded()))°" } ?? "··°")
+                if monitor.offline { Image(systemName: "wifi.slash") }
+                else if monitor.decision?.indicator == .stale { Image(systemName: "clock.badge.exclamationmark") }
+                else if monitor.decision?.indicator == .shortage { Image(systemName: "exclamationmark.triangle.fill") }
+            }
+            .monospacedDigit()
+        }
+        .menuBarExtraStyle(.window)
+
+        Window("Acquacalda", id: "history") {
+            HistoryWindow(monitor: monitor, model: monitor.history)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .defaultSize(width: 1040, height: 820)
+    }
+}
+
+private struct Controls: View {
+    let monitor: Monitor
+    @Environment(\.openWindow) private var openWindow
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Acquacalda").font(.headline)
+                Spacer()
+                Text("DRY RUN").font(.caption.bold()).tracking(1)
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(.secondary.opacity(0.13), in: Capsule())
+            }
+            summary
+            Divider()
+            Group {
+                Toggle("A casa", isOn: Binding(get: { monitor.atHome }, set: monitor.changeHome))
+                Button(action: monitor.heat) {
+                    Label("Scalda adesso · 2 ore", systemImage: "flame")
+                        .frame(maxWidth: .infinity)
+                }
+                .controlSize(.large)
+            }
+            .disabled(monitor.busy || monitor.status?.mode != "dry-run")
+            Text("In dry run cambia solo la simulazione. La presa resta invariata.")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let feedback = monitor.feedback { Text(feedback).font(.callout) }
+            Divider()
+            Toggle("Apri all’accesso", isOn: Binding(get: { monitor.login }, set: monitor.setLogin))
+            if let note = monitor.loginNote { Text(note).font(.callout) }
+            HStack {
+                Button("Apri grafici") {
+                    dismiss()
+                    openWindow(id: "history")
+                    NSApp.activate()
+                }
+                .buttonStyle(.borderedProminent)
+                Spacer()
+                Button("Esci") { NSApp.terminate(nil) }.keyboardShortcut("q")
+            }
+        }
+        .toggleStyle(.switch)
+        .padding(18)
+        .frame(width: 320)
+    }
+
+    @ViewBuilder private var summary: some View {
+        if let status = monitor.status {
+            if let d = monitor.decision {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(d.tankC.map { "\(Int($0.rounded())) °C" } ?? "n.d.")
+                        .font(.system(size: 30, weight: .medium, design: .rounded))
+                    Spacer()
+                    Text(d.on ? "Riscaldamento" : "In pausa").font(.headline)
+                }
+                Text("Motivo · \(d.reason)")
+                let ready = d.showers.map { $0.formatted(.number.precision(.fractionLength(1)).rounded(rule: .down)) } ?? "∞"
+                Text("Docce pronte \(ready) su \(d.need) · \(d.needReason)")
+                if d.stale { Label("Decisione non aggiornata", systemImage: "clock") }
+                if d.isShort { Label("Docce insufficienti", systemImage: "exclamationmark.triangle") }
+            } else {
+                Text(status.evaluation?.message ?? "Stima in preparazione")
+            }
+            if let watts = status.plug?.powerW, let cost = status.today.eur {
+                Text("Presa \(Int(watts.rounded())) W · Oggi \(cost, format: .currency(code: "EUR"))")
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            Text(monitor.offline ? "Servizio non raggiungibile" : "Connessione in corso…")
+        }
+    }
+}

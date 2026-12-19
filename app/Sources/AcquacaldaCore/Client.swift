@@ -1,0 +1,115 @@
+// ABOUTME: HTTP client for the loopback dry-run service.
+// ABOUTME: Decodes RFC 3339 dates and checks acknowledgements before updating the UI.
+
+import Foundation
+import Darwin
+
+public enum ClientError: Error, Equatable {
+    case http(Int)
+    case invalidReply
+    case calendarLimit
+}
+
+// Calendar data must never follow a redirect away from the local service.
+private final class LocalSession: NSObject, URLSessionTaskDelegate {
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest) async -> URLRequest? { nil }
+}
+
+public struct Client: Sendable {
+    typealias Transport = @Sendable (URLRequest) async throws -> (Data, Int)
+    private let send: Transport
+
+    init(send: @escaping Transport) { self.send = send }
+
+    public init() {
+        let session = URLSession(configuration: .ephemeral, delegate: LocalSession(), delegateQueue: nil)
+        send = { request in
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else { throw ClientError.invalidReply }
+            return (data, http.statusCode)
+        }
+    }
+
+    static func decode<T: Decodable>(_ type: T.Type, from data: Data) throws -> T {
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let value = try decoder.singleValueContainer().decode(String.self)
+            return try Date.ISO8601FormatStyle(includingFractionalSeconds: value.contains(".")).parse(value)
+        }
+        return try decoder.decode(type, from: data)
+    }
+
+    private func request<T: Decodable>(_ path: String, method: String = "GET",
+                                       query: [URLQueryItem] = [], body: Data? = nil) async throws -> T {
+        var url = URLComponents()
+        url.scheme = "http"
+        url.host = [24, 16, 8, 0].map { String((INADDR_LOOPBACK >> $0) & 255) }.joined(separator: ".")
+        url.port = 8765
+        url.path = "/v1/" + path
+        if !query.isEmpty { url.queryItems = query }
+        guard let endpoint = url.url else { throw ClientError.invalidReply }
+        var request = URLRequest(url: endpoint, timeoutInterval: query.isEmpty ? 10 : 120)
+        request.httpMethod = method
+        request.httpBody = body
+        if body != nil { request.setValue("application/json", forHTTPHeaderField: "Content-Type") }
+        let (data, status) = try await send(request)
+        guard status == 200 else { throw ClientError.http(status) }
+        return try Self.decode(T.self, from: data)
+    }
+
+    public func status() async throws -> Status { try await request("status") }
+
+    private func period(_ from: Date, _ to: Date) -> [URLQueryItem] {
+        [URLQueryItem(name: "from", value: from.ISO8601Format()),
+         URLQueryItem(name: "to", value: to.ISO8601Format())]
+    }
+
+    public func series(from: Date, to: Date, step: String) async throws -> Series {
+        try await request("series", query: period(from, to) + [URLQueryItem(name: "step", value: step)])
+    }
+
+    public func daily(from: Date, to: Date) async throws -> Daily {
+        try await request("daily", query: period(from, to))
+    }
+
+    public func setAtHome(_ on: Bool) async throws {
+        struct Home: Codable { let on: Bool }
+        let reply: Home = try await request("settings/at-home", method: "PUT", body: JSONEncoder().encode(Home(on: on)))
+        guard reply.on == on else { throw ClientError.invalidReply }
+    }
+
+    public func heatNow() async throws -> Date {
+        struct Override: Decodable { let end: Date }
+        let reply: Override = try await request("heat-now", method: "POST")
+        return reply.end
+    }
+
+    public func push(_ update: CalendarUpdate) async throws -> Int {
+        struct Receipt: Decodable { let events: Int }
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let body = try encoder.encode(update)
+        guard body.count <= 1 << 20 else { throw ClientError.calendarLimit }
+        let reply: Receipt = try await request("calendar", method: "PUT", body: body)
+        guard reply.events == update.events.count else { throw ClientError.invalidReply }
+        return reply.events
+    }
+}
+
+extension Client {
+    public func history(from: Date, to: Date, step: String) async throws -> (Series, Daily) {
+        async let measurements = series(from: from, to: to, step: step)
+        // The two evaluations share one slot in the service, so issue them serially.
+        let costs = try await daily(from: from, to: to)
+        var samples = try await measurements
+        if to.timeIntervalSince(from) > 7 * 86400,
+           samples.points.prefix(while: { $0.shadowTankC == nil }).contains(where: { $0.powerW != nil }) {
+            let older: HistoryReport = try await request("report", query: period(from, to))
+            samples.fillPrefix(older)
+        }
+        return (samples, costs)
+    }
+}
