@@ -87,6 +87,7 @@ prima di dichiararla finita.
 - Non esiste un GET degli eventi. Per le bande si interroga EventKit sul passato e per l’invio si verifica il conteggio nella risposta del PUT.
 - Gli avvisi possono maturare mentre si attende il permesso. Restano in attesa fino alla risposta e vengono scartati se il problema si risolve.
 - La cattura dello schermo e l’automazione tramite Accessibilità sono state negate. Verificati separatamente l’avvio del bundle e il disegno delle viste. Nessuna immagine nel repository.
+- Una prova in sola lettura ha confrontato il rapporto con valutazioni limitate ai campioni disponibili a ogni istante. Lo stacco che rivela un prelievo può arrivare dopo il recupero della riserva ombra. Il deficit storico può quindi sfuggire all’avviso basato sullo stato corrente. Il README ora spiega questo limite e l’arrotondamento del valore in barra.
 
 ## Outcomes & Retrospective
 

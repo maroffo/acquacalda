@@ -103,9 +103,11 @@ swift test --build-system native --disable-xctest \
 
 Lo script firma il bundle ad hoc e lo lascia in `app/dist`. Apri il bundle per
 ottenere i permessi di macOS. L’app compare nella barra dei menu con una doccia e
-la temperatura stimata del serbatoio ombra. Un orologio segnala una decisione
-vecchia, un triangolo indica che le docce pronte sono insufficienti. Lo stato si
-aggiorna ogni 30 secondi.
+la temperatura del **serbatoio ombra**, arrotondata al grado più vicino
+(`evaluation.decision.tank_c`). È la stima di quanto sarebbe calda l’acqua se la
+presa seguisse le decisioni simulate. Non c’è una sonda nel serbatoio reale.
+Un orologio segnala una decisione vecchia, un triangolo indica che le docce
+pronte sono insufficienti. Lo stato si aggiorna ogni 30 secondi.
 
 - **A casa** sospende la fascia diurna. L’app ricorda l’ultimo valore confermato
   dal servizio. Le modifiche fatte con altri client non sono visibili nel menu.
@@ -134,6 +136,12 @@ Senza permesso restano disponibili gli altri grafici e i comandi.
 Consenti le notifiche per ricevere un avviso per episodio quando il servizio non
 risponde da 5 minuti, la decisione è vecchia o le docce pronte sono insufficienti
 da 15 minuti fuori dalle fasce di risparmio.
+
+Gli avvisi usano lo stato disponibile in quel momento. Il servizio può stimare
+un prelievo solo alla fine del ciclo di riscaldamento. Quando ricostruisce il
+passato, può quindi trovare un periodo con meno docce del richiesto che si era
+già concluso prima dello stacco. In questo caso il rapporto conta i minuti di
+deficit e l’app non invia un avviso retroattivo.
 
 ### Come leggere i costi
 
