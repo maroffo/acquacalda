@@ -168,7 +168,17 @@ func (s *service) collect(ctx context.Context, firstRead, changed chan<- struct{
 	t := time.NewTicker(s.pollEvery)
 	defer t.Stop()
 	last, ok := s.sample(ctx)
-	stale := !ok
+	stale := false
+	if !ok {
+		// The initial evaluation can still use a recent stored sample. Track
+		// its expiry even if the collector has never seen a successful read.
+		var err error
+		last, ok, err = s.store.LatestSample(ctx)
+		if err != nil {
+			s.fail(ctx, s.now(), "lettura dell’ultimo campione", err)
+		}
+		stale = !ok || s.now().Sub(last.At) > 3*s.cfg.Plug.PollInterval
+	}
 	close(firstRead)
 	for {
 		select {

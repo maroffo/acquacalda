@@ -569,3 +569,23 @@ func TestRunningEstimateReportsOpenCycle(t *testing.T) {
 	}
 	onlyReads(t, plug, 0)
 }
+
+func TestRecentSampleExpiresAfterFailedStartupRead(t *testing.T) {
+	plug := newFakePlug(t)
+	plug.failNext = 1 << 30
+	rs := startService(t, plug, history())
+	first := rs.waitDecision("recent stored sample", func(statusView) bool { return true })
+	if first.Evaluation.Stale {
+		t.Fatal("recent sample was stale on startup")
+	}
+	rs.waitDecision("stale input without waiting for the evaluation timer", func(s statusView) bool {
+		return s.Evaluation.Stale
+	})
+	if err := rs.stop(); err != nil {
+		t.Fatal(err)
+	}
+	if rows := rs.decisions(); len(rows) != 1 {
+		t.Fatalf("want only the fresh startup decision, got %d", len(rows))
+	}
+	onlyReads(t, plug, 0)
+}
