@@ -6,6 +6,8 @@
 **Stato** Le fasi 1 e 2 sono confluite in `main` con le PR #1 e #2. Il servizio
 resta in dry run. Dopo le prove sintetiche, il proprietario ha autorizzato la
 separazione fra stima corrente e rapporto storico e la gestione dell’incertezza.
+La PR #3 è confluita in `main`. Il proprietario ha poi autorizzato il token
+condiviso su HTTP locale previsto dalla decisione 28 della fase 1.
 Il comando reale della presa rimane escluso.
 
 ## Domanda
@@ -98,6 +100,9 @@ quanto sia grande il prelievo. Non è stato eseguito alcun comando fisico.
 - [x] Separazione dello stato corrente dal rapporto nell’API e nel servizio.
 - [x] Indicatore di incertezza e verifica degli avvisi con orologio sintetico.
 - [x] Avvio del bundle, verifica delle viste e ripresa del servizio dopo il riavvio.
+- [x] Prove sulla scadenza fra due secondi e sulla ripresa dopo letture scadute.
+- [x] Credenziale privata per tutti gli endpoint e lettura dal client macOS.
+- [x] Verifica locale di rifiuto senza credenziali, accesso autenticato e permessi.
 
 ## Decisions
 
@@ -108,6 +113,9 @@ quanto sia grande il prelievo. Non è stato eseguito alcun comando fisico.
 | 3 | Sottrarre il calore stimato una sola volta allo stacco che rivela il prelievo. Limitare il riscaldamento simulato al periodo della decisione e all’ultima lettura prima di una lacuna. | Si può ricostruire il prelievo senza inventare un recupero retroattivo. |
 | 4 | Aggiornare la decisione anche ai cambiamenti della presa e della validità dei campioni. | Il rapporto richiede più lavoro e può attendere il prossimo aggiornamento periodico. |
 | 5 | Dare precedenza alla decisione vecchia, poi alla riserva incerta, poi al deficit. Richiedere 15 minuti consecutivi di deficit attendibile. | Una lettura sconosciuta interrompe il conteggio senza riarmare un avviso già inviato. |
+| 6 | Verificare la scadenza all’istante della lettura e conservare lo stato termico al secondo. | Anche un ritardo inferiore a un secondo può superare la soglia dei tre intervalli. |
+| 7 | Usare un token casuale in `api-auth/token` accanto alla configurazione. Il servizio lo crea e l’app lo rilegge prima di ogni richiesta. | Il proprietario ha scelto HTTP locale. Le credenziali restano separate dalla chiave della presa. |
+| 8 | Richiedere il token anche per le letture e mantenere i controlli HTTP precedenti. | Tutti gli endpoint devono rifiutare richieste prive di credenziali valide. |
 
 ## Surprises & Discoveries
 
@@ -118,6 +126,9 @@ quanto sia grande il prelievo. Non è stato eseguito alcun comando fisico.
   simulato alla temperatura di piena carica.
 - Se la prima lettura fallisce, un campione salvato può essere ancora valido.
   Il servizio ne controlla la scadenza anche prima della prima lettura riuscita.
+- Con intervalli di lettura brevi, una serie può diventare vecchia prima che
+  la distanza fra i campioni superi il limite delle lacune. Alla ripresa occorre
+  evitare di attribuire calore al periodo già dichiarato scaduto.
 
 ## Outcomes & Retrospective
 
@@ -131,5 +142,12 @@ Superati `make check`, `make test-e2e`, `make vuln`, compilazione Swift, 13 test
 Swift e verifica della firma ad hoc. Controllate le viste SwiftUI in una finestra
 di prova, con menu normale e incerto e grafici a 24 ore e 7 giorni. Verificati
 il processo dell’app e la ripresa della stima salvata dopo il riavvio del servizio.
-Il comando della presa rimane escluso. Restano aperti l’autenticazione dell’API
-prevista dalla decisione 28 della fase 1 e il consenso separato per il controllo reale.
+Dopo la PR #3, superati anche i controlli Go e i 15 test Swift con autenticazione.
+Il servizio locale ha rifiutato la richiesta priva di token con HTTP 401. Il client
+Swift ha caricato stato e grafici, e le letture di esempio del README sono
+riuscite. Verificati i permessi della cartella e del file e l’assenza del token
+nel log del servizio. La prova end-to-end delle scritture usa una presa finta.
+
+Il token è accessibile ad altri processi dello stesso utente e non autentica
+il processo che ascolta sulla porta. Per comandare la presa rimane necessario
+il consenso separato del proprietario.
