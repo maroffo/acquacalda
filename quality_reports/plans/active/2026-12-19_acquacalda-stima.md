@@ -1,10 +1,12 @@
 # ABOUTME: Phase 3 preparation for comparing online decisions with retrospective replay.
-# ABOUTME: Reproducible, synthetic tests only. No changes to the service, policy or relay.
+# ABOUTME: Synthetic tests, persisted dry-run estimates and uncertainty in the menu bar.
 
 # Acquacalda, verifica della stima prima della fase 3
 
 **Stato** Le fasi 1 e 2 sono confluite in `main` con le PR #1 e #2. Il servizio
-resta in dry run. Questa verifica riguarda esclusivamente il simulatore di prova.
+resta in dry run. Dopo le prove sintetiche, il proprietario ha autorizzato la
+separazione fra stima corrente e rapporto storico e la gestione dell’incertezza.
+Il comando reale della presa rimane escluso.
 
 ## Domanda
 
@@ -19,10 +21,12 @@ possono quindi comparire nel rapporto senza essere mai state emesse in tempo rea
 Dalla radice del progetto eseguire il comando seguente.
 
 ```sh
-go test ./internal/engine -run '^TestLive' -count=1 -v
+go test ./internal/engine -run '^Test(Live|Current)' -count=1 -v
 ```
 
-Le prove usano soltanto dati sintetici. Il meteo è costante, il calendario è
+Le prove usano soltanto dati sintetici. Le prove `TestCurrent` verificano lo
+stato persistente. Le prove `TestLive` descritte qui sotto mantengono il metodo
+precedente come riferimento per il confronto. Il meteo è costante, il calendario è
 vuoto e la riserva richiesta è di due docce, salvo nella prova di cambio fascia.
 La simulazione dura sei ore e il prelievo avviene dopo un’ora. Si confrontano
 tre calcoli.
@@ -43,7 +47,7 @@ tre calcoli.
 
 Nei primi 20 minuti dopo prelievi da 0,6 e 3,2 kWh la serie delle letture della
 presa è identica. Una regola che segnalasse un deficit dopo 15 minuti di ciclo
-aperto produrrebbe un falso allarme nel primo caso. La regola attuale, basata
+aperto produrrebbe un falso allarme nel primo caso. La regola della fase 2, basata
 sulle docce disponibili al momento, perde invece il deficit del secondo caso
 con frazione utile 0,85.
 
@@ -88,13 +92,44 @@ quanto sia grande il prelievo. Non è stato eseguito alcun comando fisico.
 - [x] Verifica del cambio di fascia, di un ritardo nelle letture e di un ciclo interrotto.
 - [x] Confronto energetico su traccia fissa delle due risposte al ciclo aperto.
 - [x] Prova con una presa finta in cui il comando modifica le letture successive.
-- [ ] Concordare con il proprietario la gestione dell’incertezza e i criteri di accettazione.
+- [x] Autorizzazione del proprietario alla modifica della stima in dry run.
+- [x] Salvataggio atomico dello stato della simulazione e della decisione.
+- [x] Verifica del prelievo conteggiato una sola volta e del recupero successivo.
+- [x] Separazione dello stato corrente dal rapporto nell’API e nel servizio.
+- [x] Indicatore di incertezza e verifica degli avvisi con orologio sintetico.
+- [x] Avvio del bundle, verifica delle viste e ripresa del servizio dopo il riavvio.
 
-## Proposta da valutare
+## Decisions
 
-Tenere separati lo storico ricalcolato e lo stato che ricorda le decisioni già
-emesse. Durante un ciclo non concluso, distinguere una stima incerta da una
-lettura vecchia e da un deficit accertato. Prima di cambiare il servizio
-o le decisioni della fase 1 serve l’approvazione del proprietario. Restano
-aperti l’autenticazione dell’API prevista dalla decisione 28 e il consenso
-separato per qualsiasi comando reale.
+| N. | Decisione | Motivo |
+|---|---|---|
+| 1 | Conservare la ricostruzione per grafici, costi e rapporto. Usare lo stato corrente per la barra e gli avvisi. | Lo storico può attribuire calore a decisioni mai prese. |
+| 2 | Partire dall’ultimo stacco osservato nei sette giorni precedenti se manca uno stato recente. Salvare la decisione e lo stato nella stessa transazione. | Le decisioni delle versioni precedenti derivano dal rapporto. Un riavvio deve conservare il nuovo stato. |
+| 3 | Sottrarre il calore stimato una sola volta allo stacco che rivela il prelievo. Limitare il riscaldamento simulato al periodo della decisione e all’ultima lettura prima di una lacuna. | Si può ricostruire il prelievo senza inventare un recupero retroattivo. |
+| 4 | Aggiornare la decisione anche ai cambiamenti della presa e della validità dei campioni. | Il rapporto richiede più lavoro e può attendere il prossimo aggiornamento periodico. |
+| 5 | Dare precedenza alla decisione vecchia, poi alla riserva incerta, poi al deficit. Richiedere 15 minuti consecutivi di deficit attendibile. | Una lettura sconosciuta interrompe il conteggio senza riarmare un avviso già inviato. |
+
+## Surprises & Discoveries
+
+- Prima dello stacco, prelievi di entità diversa possono produrre le stesse letture.
+  Con la presa spenta un prelievo può rimanere del tutto invisibile.
+- Al primo avvio il nuovo punto di partenza può cambiare la temperatura in barra.
+  In seguito uno stacco fisico conferma il prelievo senza riportare il serbatoio
+  simulato alla temperatura di piena carica.
+- Se la prima lettura fallisce, un campione salvato può essere ancora valido.
+  Il servizio ne controlla la scadenza anche prima della prima lettura riuscita.
+
+## Outcomes & Retrospective
+
+Nella prova sintetica con prelievo di 3,2 kWh lo stato corrente indica incertezza
+durante il ciclo. Allo stacco rileva meno di due docce, mentre la ricostruzione
+storica ha già recuperato la riserva. Solo il riscaldamento simulato successivo
+permette alla stima corrente di recuperare. I costi storici restano una simulazione
+retrospettiva e non misurano il rendimento di questa nuova sequenza di decisioni.
+
+Superati `make check`, `make test-e2e`, `make vuln`, compilazione Swift, 13 test
+Swift e verifica della firma ad hoc. Controllate le viste SwiftUI in una finestra
+di prova, con menu normale e incerto e grafici a 24 ore e 7 giorni. Verificati
+il processo dell’app e la ripresa della stima salvata dopo il riavvio del servizio.
+Il comando della presa rimane escluso. Restano aperti l’autenticazione dell’API
+prevista dalla decisione 28 della fase 1 e il consenso separato per il controllo reale.
