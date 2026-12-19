@@ -1,0 +1,263 @@
+// ABOUTME: The run command: collector of plug samples, evaluator every 5 minutes, local API, graceful shutdown
+// ABOUTME: Dry run only: the collector and evaluator get a read-only plug that has no way to switch the relay
+
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/maroffo/acquacalda/internal/api"
+	"github.com/maroffo/acquacalda/internal/config"
+	"github.com/maroffo/acquacalda/internal/engine"
+	"github.com/maroffo/acquacalda/internal/meross"
+	"github.com/maroffo/acquacalda/internal/store"
+)
+
+const (
+	evaluateEvery  = 5 * time.Minute
+	evaluateWindow = 7 * 24 * time.Hour
+	shutdownWait   = 10 * time.Second
+)
+
+func cmdRun(ctx context.Context, e env, args []string) error {
+	fs, cfgPath := newFlags("run", e)
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if fs.NArg() != 0 {
+		return usageError{fmt.Errorf("argomenti inattesi: %v", fs.Args())}
+	}
+	cfg, err := config.Load(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if cfg.Mode != config.ModeDryRun {
+		return fmt.Errorf("modalità %q non disponibile: in questa fase il servizio funziona solo in dry run, imposta \"mode\": %q",
+			cfg.Mode, config.ModeDryRun)
+	}
+
+	st, err := store.Open(cfg.Database)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+	var weather api.Weather
+	if r := openTermometri(cfg, e); r != nil {
+		defer func() { _ = r.Close() }()
+		weather = r
+	}
+	key, err := meross.LoadKey(ctx, cfg.Plug.KeychainService)
+	if err != nil {
+		return err
+	}
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return fmt.Errorf("API: %w", err)
+	}
+
+	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	log := slog.New(slog.NewTextHandler(e.stderr, nil))
+	log.Info("acquacalda in dry run", "api", "http://"+ln.Addr().String(), "poll", cfg.Plug.PollInterval)
+	return newService(cfg, st, weather, key, e, log).serve(ctx, ln)
+}
+
+// newService builds the dry-run service. The plug it holds is read-only: the client that could
+// switch it is wrapped and never escapes.
+func newService(cfg config.Config, st *store.Store, weather api.Weather, key string, e env, log *slog.Logger) *service {
+	return &service{
+		cfg:       cfg,
+		store:     st,
+		weather:   weather,
+		plug:      readOnlyPlug{c: meross.New(cfg.Plug.Host, key, cfg.Plug.Timeout)},
+		log:       log,
+		now:       e.now,
+		loc:       e.loc,
+		pollEvery: cfg.Plug.PollInterval,
+		evalEvery: evaluateEvery,
+		window:    evaluateWindow,
+	}
+}
+
+// readOnlyPlug exposes only the reading methods of the client. The dry run holds no value
+// that can switch the plug, not even through a type assertion to meross.Switcher.
+type readOnlyPlug struct{ c *meross.Client }
+
+func (p readOnlyPlug) State(ctx context.Context) (bool, error) { return p.c.State(ctx) }
+
+func (p readOnlyPlug) Electricity(ctx context.Context) (meross.Reading, error) {
+	return p.c.Electricity(ctx)
+}
+
+// service is the dry-run service: collector, evaluator and API over one store.
+type service struct {
+	cfg       config.Config
+	store     *store.Store
+	weather   api.Weather // nil without termometri
+	plug      meross.Reader
+	log       *slog.Logger
+	now       func() time.Time
+	loc       *time.Location
+	pollEvery time.Duration // collector period; run sets it to cfg.Plug.PollInterval
+	evalEvery time.Duration
+	window    time.Duration
+}
+
+// serve runs until ctx is done or the API server fails, then shuts everything down.
+func (s *service) serve(ctx context.Context, ln net.Listener) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	cache := &engine.Cache{}
+	kick := make(chan struct{}, 1)
+	srv := api.New(api.Options{
+		Config:   s.cfg,
+		Store:    s.store,
+		Weather:  s.weather,
+		Cache:    cache,
+		Now:      s.now,
+		Location: s.loc,
+		Changed: func() {
+			select {
+			case kick <- struct{}{}:
+			default:
+			}
+		},
+		Log: s.log,
+	}).HTTPServer()
+
+	// The first evaluation waits for the collector's first read, so that after a downtime it
+	// does not judge the decision on the old samples alone.
+	firstRead := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() { s.collect(ctx, firstRead) })
+	wg.Go(func() { s.evaluate(ctx, cache, kick, firstRead) })
+	served := make(chan error, 1)
+	go func() { served <- srv.Serve(ln) }()
+
+	var err error
+	select {
+	case <-ctx.Done():
+	case err = <-served:
+		err = fmt.Errorf("API: %w", err)
+		cancel()
+	}
+	shutdownCtx, done := context.WithTimeout(context.WithoutCancel(ctx), shutdownWait)
+	defer done()
+	if serr := srv.Shutdown(shutdownCtx); serr != nil && !errors.Is(serr, http.ErrServerClosed) {
+		err = errors.Join(err, fmt.Errorf("API shutdown: %w", serr))
+	}
+	wg.Wait()
+	s.log.Info("acquacalda fermato")
+	return err
+}
+
+// collect stores one sample now and then one every poll interval. It closes firstRead after
+// the first attempt, successful or not.
+func (s *service) collect(ctx context.Context, firstRead chan<- struct{}) {
+	t := time.NewTicker(s.pollEvery)
+	defer t.Stop()
+	s.sample(ctx)
+	close(firstRead)
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+		s.sample(ctx)
+	}
+}
+
+func (s *service) sample(ctx context.Context) {
+	at := s.now()
+	on, err := s.plug.State(ctx)
+	var r meross.Reading
+	if err == nil {
+		r, err = s.plug.Electricity(ctx)
+	}
+	if err != nil {
+		s.fail(ctx, at, "lettura della presa", err)
+		return
+	}
+	v, c := r.VoltageV, r.CurrentA
+	if err := s.store.InsertSample(ctx, store.Sample{At: at, On: on, PowerW: r.PowerW, VoltageV: &v, CurrentA: &c}); err != nil {
+		s.fail(ctx, at, "salvataggio del campione", err)
+	}
+}
+
+// evaluate evaluates after the collector's first read, then every evalEvery and whenever the
+// API changes an input.
+func (s *service) evaluate(ctx context.Context, cache *engine.Cache, kick, firstRead <-chan struct{}) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-firstRead:
+	}
+	t := time.NewTicker(s.evalEvery)
+	defer t.Stop()
+	for {
+		s.evaluateOnce(ctx, cache)
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		case <-kick:
+		}
+	}
+}
+
+func (s *service) evaluateOnce(ctx context.Context, cache *engine.Cache) {
+	now := s.now()
+	d := engine.Deps{Config: s.cfg, Store: s.store, Location: s.loc}
+	if s.weather != nil {
+		d.Outdoor = s.weather
+	}
+	// The store keeps whole seconds: a sample taken earlier in the current second is stored at
+	// this second, so the period ends one second after now to include it.
+	res, err := engine.Evaluate(ctx, d, now.Add(-s.window), now.Add(time.Second), now, nil)
+	if err != nil {
+		s.fail(ctx, now, "valutazione", err)
+		return
+	}
+	cache.Set(res)
+	for _, w := range res.Warnings {
+		s.log.Warn(w)
+	}
+	dec := res.Decision
+	if dec == nil {
+		return
+	}
+	if dec.Stale {
+		s.log.Error("decisione non salvata: i campioni della presa si sono fermati", "ultimo_campione", res.DataEnd, "adesso", now)
+		return
+	}
+	floor := dec.Need
+	if err := s.store.InsertDecision(ctx, store.Decision{
+		At: now, Mode: string(config.ModeDryRun), DesiredOn: dec.On, Reason: dec.Reason,
+		TankC: dec.TankC, RequiredC: dec.RequiredC, Showers: dec.Showers, Floor: &floor,
+	}); err != nil {
+		s.fail(ctx, now, "salvataggio della decisione", err)
+	}
+}
+
+// fail logs an error and records it in the store, except while shutting down.
+func (s *service) fail(ctx context.Context, at time.Time, what string, err error) {
+	if ctx.Err() != nil {
+		return
+	}
+	msg := what + ": " + err.Error()
+	s.log.Warn(msg)
+	if err := s.store.LogError(ctx, at, msg); err != nil {
+		s.log.Error("registro degli errori", "err", err)
+	}
+}

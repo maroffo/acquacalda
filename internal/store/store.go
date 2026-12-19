@@ -1,0 +1,427 @@
+// ABOUTME: SQLite store of the service: plug samples, calendar events, at-home log, overrides, decisions, errors
+// ABOUTME: Times are time.Time in the API and unix seconds in the database; ranges are half-open [from, to)
+
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	_ "modernc.org/sqlite" // registers the "sqlite" driver
+)
+
+const busyTimeoutMS = "5000"
+
+const schema = `
+CREATE TABLE IF NOT EXISTS samples (
+	ts INTEGER PRIMARY KEY,
+	on_state INTEGER NOT NULL,
+	power_w REAL NOT NULL,
+	voltage_v REAL,
+	current_a REAL
+);
+CREATE TABLE IF NOT EXISTS calendar_events (
+	title TEXT NOT NULL,
+	start_ts INTEGER NOT NULL,
+	end_ts INTEGER NOT NULL,
+	PRIMARY KEY (start_ts, end_ts, title)
+);
+CREATE TABLE IF NOT EXISTS settings_log (
+	ts INTEGER NOT NULL,
+	key TEXT NOT NULL,
+	value TEXT NOT NULL,
+	PRIMARY KEY (ts, key)
+);
+CREATE TABLE IF NOT EXISTS overrides (
+	start_ts INTEGER NOT NULL,
+	end_ts INTEGER NOT NULL,
+	source TEXT NOT NULL,
+	PRIMARY KEY (start_ts, source)
+);
+CREATE TABLE IF NOT EXISTS decisions (
+	ts INTEGER PRIMARY KEY,
+	mode TEXT NOT NULL,
+	desired_on INTEGER NOT NULL,
+	reason TEXT NOT NULL,
+	tank_c REAL,
+	required_c REAL,
+	showers REAL,
+	floor INTEGER
+);
+CREATE TABLE IF NOT EXISTS errors (
+	ts INTEGER NOT NULL,
+	message TEXT NOT NULL
+);
+`
+
+const keyAtHome = "at_home"
+
+// Sample is one plug reading. VoltageV and CurrentA are nil when unknown.
+type Sample struct {
+	At       time.Time
+	On       bool
+	PowerW   float64
+	VoltageV *float64
+	CurrentA *float64
+}
+
+// Event is a calendar event received from the app.
+type Event struct {
+	Title      string
+	Start, End time.Time
+}
+
+// Interval is a half-open time interval [Start, End).
+type Interval struct {
+	Start, End time.Time
+}
+
+// Override is a manual heating request from Source, active in [Start, End).
+type Override struct {
+	Start, End time.Time
+	Source     string
+}
+
+// Decision is what the policy decided at one instant; the estimates are nil when unknown.
+type Decision struct {
+	At        time.Time
+	Mode      string
+	DesiredOn bool
+	Reason    string
+	TankC     *float64
+	RequiredC *float64
+	Showers   *float64
+	Floor     *int
+}
+
+// Store is the service database. It is safe for concurrent use.
+type Store struct {
+	db *sql.DB
+}
+
+// Open opens or creates the database at path, creating its directory (mode 0700) when missing.
+func Open(path string) (*Store, error) {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, fmt.Errorf("store: create directory: %w", err)
+	}
+	dsn := fileDSN(path, url.Values{
+		"_pragma": {"busy_timeout(" + busyTimeoutMS + ")", "journal_mode(WAL)"},
+		"_txlock": {"immediate"},
+	})
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, fmt.Errorf("store: open %s: %w", path, err)
+	}
+	if _, err := db.Exec(schema); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("store: create schema in %s: %w", path, err)
+	}
+	return &Store{db: db}, nil
+}
+
+// fileDSN builds a SQLite URI for path, escaping characters such as spaces.
+func fileDSN(path string, query url.Values) string {
+	u := url.URL{Scheme: "file", Path: path, RawQuery: query.Encode()}
+	return u.String()
+}
+
+// Close closes the database.
+func (s *Store) Close() error {
+	return s.db.Close()
+}
+
+// InsertSample stores a sample; a sample in the same second replaces the earlier one.
+func (s *Store) InsertSample(ctx context.Context, x Sample) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO samples (ts, on_state, power_w, voltage_v, current_a) VALUES (?, ?, ?, ?, ?)
+		ON CONFLICT (ts) DO UPDATE SET
+			on_state = excluded.on_state, power_w = excluded.power_w,
+			voltage_v = excluded.voltage_v, current_a = excluded.current_a`,
+		x.At.Unix(), boolInt(x.On), x.PowerW, x.VoltageV, x.CurrentA)
+	if err != nil {
+		return fmt.Errorf("store: insert sample: %w", err)
+	}
+	return nil
+}
+
+// Samples returns the samples in [from, to), oldest first.
+func (s *Store) Samples(ctx context.Context, from, to time.Time) ([]Sample, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT ts, on_state, power_w, voltage_v, current_a FROM samples
+		WHERE ts >= ? AND ts < ? ORDER BY ts`, from.Unix(), to.Unix())
+	if err != nil {
+		return nil, fmt.Errorf("store: query samples: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Sample
+	for rows.Next() {
+		x, err := scanSample(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read samples: %w", err)
+	}
+	return out, nil
+}
+
+// LatestSample returns the most recent sample; ok is false when there are none.
+func (s *Store) LatestSample(ctx context.Context) (x Sample, ok bool, err error) {
+	row := s.db.QueryRowContext(ctx, `
+		SELECT ts, on_state, power_w, voltage_v, current_a FROM samples ORDER BY ts DESC LIMIT 1`)
+	x, err = scanSample(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Sample{}, false, nil
+	}
+	if err != nil {
+		return Sample{}, false, err
+	}
+	return x, true, nil
+}
+
+type scanner interface {
+	Scan(dest ...any) error
+}
+
+func scanSample(r scanner) (Sample, error) {
+	var ts int64
+	var x Sample
+	if err := r.Scan(&ts, &x.On, &x.PowerW, &x.VoltageV, &x.CurrentA); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return Sample{}, err
+		}
+		return Sample{}, fmt.Errorf("store: scan sample: %w", err)
+	}
+	x.At = time.Unix(ts, 0)
+	return x, nil
+}
+
+// ReplaceEvents deletes the events overlapping [from, to) and stores events in their place, atomically.
+// Every event must have End after Start and overlap [from, to).
+func (s *Store) ReplaceEvents(ctx context.Context, from, to time.Time, events []Event) error {
+	f, t := from.Unix(), to.Unix()
+	if t <= f {
+		return fmt.Errorf("store: replace events: interval [%v, %v) is empty", from, to)
+	}
+	for i, e := range events {
+		start, end := e.Start.Unix(), e.End.Unix()
+		if end <= start {
+			return fmt.Errorf("store: replace events: event %d ends at or before its start", i)
+		}
+		if start >= t || end <= f {
+			return fmt.Errorf("store: replace events: event %d does not overlap [%v, %v)", i, from, to)
+		}
+	}
+
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("store: replace events: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM calendar_events WHERE start_ts < ? AND end_ts > ?`, t, f); err != nil {
+		return fmt.Errorf("store: replace events: delete: %w", err)
+	}
+	for _, e := range events {
+		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO calendar_events (title, start_ts, end_ts) VALUES (?, ?, ?)`,
+			e.Title, e.Start.Unix(), e.End.Unix()); err != nil {
+			return fmt.Errorf("store: replace events: insert: %w", err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("store: replace events: commit: %w", err)
+	}
+	return nil
+}
+
+// Events returns the events overlapping [from, to), ordered by start, end and title.
+func (s *Store) Events(ctx context.Context, from, to time.Time) ([]Event, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT title, start_ts, end_ts FROM calendar_events
+		WHERE start_ts < ? AND end_ts > ? ORDER BY start_ts, end_ts, title`, to.Unix(), from.Unix())
+	if err != nil {
+		return nil, fmt.Errorf("store: query events: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Event
+	for rows.Next() {
+		var e Event
+		var start, end int64
+		if err := rows.Scan(&e.Title, &start, &end); err != nil {
+			return nil, fmt.Errorf("store: scan event: %w", err)
+		}
+		e.Start, e.End = time.Unix(start, 0), time.Unix(end, 0)
+		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read events: %w", err)
+	}
+	return out, nil
+}
+
+// SetAtHome records the at-home switch at a given instant; a later write in the same second wins.
+func (s *Store) SetAtHome(ctx context.Context, at time.Time, on bool) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO settings_log (ts, key, value) VALUES (?, ?, ?)
+		ON CONFLICT (ts, key) DO UPDATE SET value = excluded.value`,
+		at.Unix(), keyAtHome, boolText(on))
+	if err != nil {
+		return fmt.Errorf("store: set at home: %w", err)
+	}
+	return nil
+}
+
+// AtHomeIntervals returns the parts of [from, to) during which the at-home switch was on.
+func (s *Store) AtHomeIntervals(ctx context.Context, from, to time.Time) ([]Interval, error) {
+	var initial string
+	err := s.db.QueryRowContext(ctx, `
+		SELECT value FROM settings_log WHERE key = ? AND ts <= ? ORDER BY ts DESC LIMIT 1`,
+		keyAtHome, from.Unix()).Scan(&initial)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, fmt.Errorf("store: at home before %v: %w", from, err)
+	}
+	on := false
+	if initial != "" {
+		if on, err = parseBoolText(initial); err != nil {
+			return nil, err
+		}
+	}
+
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT ts, value FROM settings_log WHERE key = ? AND ts > ? AND ts < ? ORDER BY ts`,
+		keyAtHome, from.Unix(), to.Unix())
+	if err != nil {
+		return nil, fmt.Errorf("store: query at home: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	var out []Interval
+	start := from
+	for rows.Next() {
+		var ts int64
+		var value string
+		if err := rows.Scan(&ts, &value); err != nil {
+			return nil, fmt.Errorf("store: scan at home: %w", err)
+		}
+		next, err := parseBoolText(value)
+		if err != nil {
+			return nil, err
+		}
+		if next == on {
+			continue
+		}
+		if on {
+			out = append(out, Interval{Start: start, End: time.Unix(ts, 0)})
+		} else {
+			start = time.Unix(ts, 0)
+		}
+		on = next
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read at home: %w", err)
+	}
+	if on {
+		out = append(out, Interval{Start: start, End: to})
+	}
+	return out, nil
+}
+
+// AddOverride records a manual heating request; the same start and source updates its end.
+func (s *Store) AddOverride(ctx context.Context, start, end time.Time, source string) error {
+	if end.Unix() <= start.Unix() {
+		return errors.New("store: add override: end must be after start")
+	}
+	if strings.TrimSpace(source) == "" {
+		return errors.New("store: add override: empty source")
+	}
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO overrides (start_ts, end_ts, source) VALUES (?, ?, ?)
+		ON CONFLICT (start_ts, source) DO UPDATE SET end_ts = excluded.end_ts`,
+		start.Unix(), end.Unix(), source)
+	if err != nil {
+		return fmt.Errorf("store: add override: %w", err)
+	}
+	return nil
+}
+
+// Overrides returns the overrides overlapping [from, to), ordered by start and source.
+func (s *Store) Overrides(ctx context.Context, from, to time.Time) ([]Override, error) {
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT start_ts, end_ts, source FROM overrides
+		WHERE start_ts < ? AND end_ts > ? ORDER BY start_ts, source`, to.Unix(), from.Unix())
+	if err != nil {
+		return nil, fmt.Errorf("store: query overrides: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Override
+	for rows.Next() {
+		var o Override
+		var start, end int64
+		if err := rows.Scan(&start, &end, &o.Source); err != nil {
+			return nil, fmt.Errorf("store: scan override: %w", err)
+		}
+		o.Start, o.End = time.Unix(start, 0), time.Unix(end, 0)
+		out = append(out, o)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("store: read overrides: %w", err)
+	}
+	return out, nil
+}
+
+// InsertDecision stores a decision; a decision in the same second replaces the earlier one.
+func (s *Store) InsertDecision(ctx context.Context, d Decision) error {
+	_, err := s.db.ExecContext(ctx, `
+		INSERT INTO decisions (ts, mode, desired_on, reason, tank_c, required_c, showers, floor)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		ON CONFLICT (ts) DO UPDATE SET
+			mode = excluded.mode, desired_on = excluded.desired_on, reason = excluded.reason,
+			tank_c = excluded.tank_c, required_c = excluded.required_c,
+			showers = excluded.showers, floor = excluded.floor`,
+		d.At.Unix(), d.Mode, boolInt(d.DesiredOn), d.Reason, d.TankC, d.RequiredC, d.Showers, d.Floor)
+	if err != nil {
+		return fmt.Errorf("store: insert decision: %w", err)
+	}
+	return nil
+}
+
+// LogError records an error message. Callers must not pass secrets.
+func (s *Store) LogError(ctx context.Context, at time.Time, message string) error {
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO errors (ts, message) VALUES (?, ?)`, at.Unix(), message); err != nil {
+		return fmt.Errorf("store: log error: %w", err)
+	}
+	return nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+func boolText(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
+}
+
+func parseBoolText(s string) (bool, error) {
+	switch s {
+	case "true":
+		return true, nil
+	case "false":
+		return false, nil
+	default:
+		return false, fmt.Errorf("store: at_home value %q, want true or false", s)
+	}
+}

@@ -1,0 +1,47 @@
+{
+  "mode": "dry-run",
+  "listen": "127.0.0.1:8765",
+  "database": "~/Library/Application Support/acquacalda/acquacalda.sqlite",
+  "plug": {
+    "host": "plug.local",
+    "keychain_service": "meross-local-key",
+    "poll_seconds": 30,
+    "timeout_seconds": 8
+  },
+  "termometri": {
+    "database": "~/Library/Application Support/Termometri/history.sqlite",
+    "outdoor_sensor_id": "00000000-0000-0000-0000-000000000000",
+    "fallback_inlet_c": 5
+  },
+  "tank": {
+    "liters": 80,
+    "heater_w": 1240,
+    "cutoff_c": 90,
+    "ambient_c": 18,
+    "loss_w_at_cutoff": 60,
+    "usable_fraction": 0.85
+  },
+  "shower": {
+    "liters": 65,
+    "mix_c": 38,
+    "min_useful_c": 40,
+    "base_count": 2
+  },
+  "schedule": {
+    "night": {"start": "23:00", "end": "06:00"},
+    "day": {"start": "08:00", "end": "18:00", "weekdays": ["mon", "tue", "wed", "thu", "fri"]},
+    "weekly_full_charge": {"weekday": "sun", "start": "15:00", "max_hours": 8},
+    "failsafe_timers": ["05:00", "12:00", "17:00", "20:00"],
+    "failsafe_tolerance_minutes": 3,
+    "manual_override_minutes": 120,
+    "hysteresis_k": 3,
+    "preheat_margin_minutes": 10,
+    "horizon_hours": 24
+  },
+  "calendar": {
+    "vacation_title": "Vacanza",
+    "training_keywords": ["Allenamento"],
+    "people": ["Persona1", "Persona2"]
+  },
+  "tariff_eur_per_kwh": 0.3325
+}
