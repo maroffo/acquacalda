@@ -77,7 +77,7 @@ type Options struct {
 
 // Server is the HTTP API.
 type Server struct {
-	edits      sync.Mutex
+	edits      sync.Mutex // keep the schedule stable through validation and confirmation
 	o          Options
 	mux        *http.ServeMux
 	reportSlot chan struct{} // holds a token while an on-demand report is evaluated
@@ -530,6 +530,8 @@ func (s *Server) putCalendar(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("periodo troppo lungo: al massimo %d giorni", int(maxSpan.Hours()/24)))
 		return
 	}
+	s.edits.Lock()
+	defer s.edits.Unlock()
 	if err := s.o.Store.ReplaceEvents(r.Context(), u.From, u.To, events); err != nil {
 		s.internal(w, r, err)
 		return
@@ -554,6 +556,8 @@ func (s *Server) putAtHome(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, `manca il campo "on" (true o false)`)
 		return
 	}
+	s.edits.Lock()
+	defer s.edits.Unlock()
 	if err := s.o.Store.SetAtHome(r.Context(), s.o.Now(), *body.On); err != nil {
 		s.internal(w, r, err)
 		return

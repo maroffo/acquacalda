@@ -139,7 +139,16 @@ func (r Rules) Edges(start, end time.Time, in Inputs) []time.Time {
 
 // Peak checks the full interval, including off-grid changes of demand.
 func (r Rules) Peak(start, end, now time.Time, in Inputs) int {
-	peak := 0
+	// An unrelated ordinary increase never invalidates an existing extra
+	// request. Check the full window only when an edit overlaps it.
+	peak := r.Planned(start, now, in).Showers
+	overlap := slices.ContainsFunc(in.Changes, func(c Change) bool {
+		return c.Known(now) && ((c.Start.Before(end) && c.End.After(start)) ||
+			(!c.To.IsZero() && c.To.Before(end) && c.Expiry().After(start)))
+	})
+	if !overlap {
+		return peak
+	}
 	for _, at := range r.Edges(start, end, in) {
 		if at.Before(end) {
 			peak = max(peak, r.Planned(at, now, in).Showers)

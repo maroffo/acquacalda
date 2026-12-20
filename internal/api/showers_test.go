@@ -89,3 +89,59 @@ func TestCurrentShowerWindow(t *testing.T) {
 		t.Fatal("current change missing")
 	}
 }
+
+func TestExtraWithoutShowerChanges(t *testing.T) {
+	h := newHarness(t)
+	// A temporary extra in a low-need period can be ready even if the
+	// ordinary floor later in the day exceeds the current tank capacity.
+	h.srv.o.Config.Shower.BaseCount = 4
+	h.cache.SetCurrent(&engine.Decision{At: h.now, TankC: f64(80), InletC: f64(15)})
+	a := decode[engine.Agenda](t, h.do("GET", "/v1/showers", ""))
+	at := a.Windows[0].Start.Add(-time.Hour)
+	body, _ := json.Marshal(map[string]any{"count": 1, "at": at})
+	x := decode[engine.ExtraPlan](t, h.do("POST", "/v1/extra-showers/preview", string(body)))
+	if x.Total != 1 || x.Issue != "" || x.ReadyAt == nil {
+		t.Fatalf("unrelated ordinary demand blocked an extra: %+v", x)
+	}
+}
+
+func TestPostponeIntoLowNeed(t *testing.T) {
+	h := newHarness(t)
+	list := func() engine.Agenda { return decode[engine.Agenda](t, h.do("GET", "/v1/showers", "")) }
+	w := list().Windows[0]
+	req, _ := json.Marshal(changeRequest{Action: "postpone", Start: w.Start, End: w.End, Remaining: w.Remaining, To: w.End})
+	save := func() response { return h.do("PUT", "/v1/shower-changes", string(req)) }
+	if r := save(); r.status != 422 || decode[engine.ChangePlan](t, r).Issue != "stale" || len(list().Changes) != 0 {
+		t.Fatal("stale move should leave the source intact")
+	}
+	h.cache.SetCurrent(&engine.Decision{At: h.now, TankC: f64(80), InletC: f64(15), Uncertain: true})
+	plan := decode[engine.ChangePlan](t, save())
+	if plan.Target != 1 || plan.Issue != "uncertain" || plan.ReadyAt != nil || len(list().Changes) != 1 {
+		t.Fatal("expected a single shower without a readiness promise")
+	}
+	h.now = w.End
+	if len(list().Changes) != 1 {
+		t.Fatal("postponement expired with the original window")
+	}
+	h.now = w.End.Add(2 * time.Hour)
+	if len(list().Changes) != 0 {
+		t.Fatal("postponement has not expired")
+	}
+}
+
+func TestConcurrentShowerConfirmation(t *testing.T) {
+	h := newHarness(t)
+	w := decode[engine.Agenda](t, h.do("GET", "/v1/showers", "")).Windows[0]
+	req, _ := json.Marshal(changeRequest{Action: "cancel", Start: w.Start, End: w.End, Remaining: w.Remaining})
+	results := make(chan int, 2)
+	for range 2 {
+		go func() { results <- h.do("PUT", "/v1/shower-changes", string(req)).status }()
+	}
+	ok := map[int]int{}
+	for range 2 {
+		ok[<-results]++
+	}
+	if ok[200] != 1 || ok[409] != 1 || h.changed.Load() != 1 {
+		t.Fatalf("concurrent confirmation applied twice: %v", ok)
+	}
+}
