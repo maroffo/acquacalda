@@ -88,6 +88,7 @@ public struct ExtraReservation: Decodable, Sendable {
 public struct ExtraPlan: Decodable, Sendable {
     public let start, end: Date
     public let count, target, heatingMinutes: Int
+    public let total: Int?
     public let extraEur: Double
     public let readyAt: Date?
     public let issue: String?

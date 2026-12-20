@@ -148,3 +148,33 @@ extension Client {
         return (samples, costs)
     }
 }
+
+extension Client {
+    public func showers() async throws -> ShowerAgenda { try await request("showers") }
+
+    public func changeShower(_ window: ShowerWindow, to: Date?, preview: Bool) async throws -> ChangePlan {
+        struct Edit: Encodable {
+            let action, start, end: String
+            let remaining: Int
+            let to: String?
+        }
+        guard window.remaining > 0, (to ?? window.end) >= window.end else { throw ClientError.invalidReply }
+        let edit = Edit(action: to == nil ? "cancel" : "postpone", start: window.start.ISO8601Format(),
+                        end: window.end.ISO8601Format(), remaining: window.remaining, to: to?.ISO8601Format())
+        let plan: ChangePlan = try await request(preview ? "shower-changes/preview" : "shower-changes",
+                                                 method: preview ? "POST" : "PUT", body: JSONEncoder().encode(edit))
+        guard plan.start == window.start, plan.end == window.end, plan.to?.ISO8601Format() == edit.to,
+              plan.before > 0, plan.after == plan.before - 1,
+              preview ? plan.id == 0 : (plan.id > 0 && plan.canConfirm) else { throw ClientError.invalidReply }
+        return plan
+    }
+
+    public func restoreShower(_ id: Int) async throws {
+        struct Restore: Encodable { let action = "restore"; let id: Int }
+        struct Receipt: Decodable { let restored: Int }
+        guard id > 0 else { throw ClientError.invalidReply }
+        let reply: Receipt = try await request("shower-changes", method: "PUT",
+                                               body: JSONEncoder().encode(Restore(id: id)))
+        guard reply.restored == id else { throw ClientError.invalidReply }
+    }
+}
