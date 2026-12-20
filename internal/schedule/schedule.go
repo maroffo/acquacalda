@@ -92,9 +92,10 @@ func (x Extra) Known(at time.Time) bool {
 
 // Inputs are the facts that change over time: calendar events and the at-home switch.
 type Inputs struct {
-	Extras []Extra
-	Events []Event
-	AtHome []Interval // periods with the at-home switch on
+	Changes []Change
+	Extras  []Extra
+	Events  []Event
+	AtHome  []Interval // periods with the at-home switch on
 }
 
 // Need is the shower floor at an instant and the rule that set it.

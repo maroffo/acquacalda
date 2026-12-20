@@ -77,3 +77,25 @@ func TestCurrentSchedulesExtraBoundaries(t *testing.T) {
 		t.Fatal("extra not expired")
 	}
 }
+
+func TestExtraForecastAfterPostponement(t *testing.T) {
+	samples := liveTrace(600)
+	r := newLiveReplay(t, samples, 0.85)
+	db := openStore(t)
+	r.deps.Store = db
+	now := drawTime
+	c := schedule.Change{Created: now, Start: now, End: now.Add(time.Hour), To: now.Add(2 * time.Hour)}
+	if _, err := db.AddChange(t.Context(), c); err != nil {
+		t.Fatal(err)
+	}
+	temp, inlet := 80.0, 15.0
+	d := &Decision{At: now, TankC: &temp, InletC: &inlet}
+	plan, err := PlanExtra(t.Context(), r.deps, now, now, 1, d, store.Estimate{})
+	if err != nil || plan.Total != 2 || plan.Issue != "" {
+		t.Fatalf("reduced window: %+v %v", plan, err)
+	}
+	plan, err = PlanExtra(t.Context(), r.deps, now, c.To, 1, d, store.Estimate{})
+	if err != nil || plan.Total != 4 || plan.Issue != "capacity" {
+		t.Fatalf("combined target: %+v %v", plan, err)
+	}
+}
