@@ -72,6 +72,7 @@ func forecast(p policy.Params, state store.Estimate, inlet float64, in schedule.
 func simulate(p policy.Params, state store.Estimate, inlet float64, in schedule.Inputs, manual []schedule.Interval,
 	until time.Time, x *schedule.Extra, observe func(*Decision, float64)) projection {
 	var result projection
+	anchor := state.At
 	var next time.Time
 	for state.At.Before(until) || (observe != nil && state.At.Equal(until)) {
 		t := state.At
@@ -90,6 +91,11 @@ func simulate(p policy.Params, state store.Estimate, inlet float64, in schedule.
 				break
 			}
 			next = t.Add(PolicyStep)
+			// In the day view, an exact boundary supplements the regular
+			// ticker. The two schedules must retain the same five-minute grid.
+			if x == nil {
+				next = next.Add(-(t.Sub(anchor) % PolicyStep))
+			}
 			if boundary := in.NextBoundary(t); !boundary.IsZero() && boundary.Before(next) {
 				next = boundary
 			}
