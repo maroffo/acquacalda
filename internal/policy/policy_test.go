@@ -488,3 +488,36 @@ func TestWeeklyChargeAutumnAndUTC(t *testing.T) {
 		})
 	}
 }
+
+func TestExtraShowers(t *testing.T) {
+	p := testParams(time.UTC)
+	p.Rules.Night = schedule.Window{}
+	p.Rules.Day = schedule.Window{}
+	p.WeeklyCharge = WeeklyCharge{}
+	now := time.Unix(1800000000, 0).UTC()
+	start := now.Add(17 * time.Minute)
+	x := schedule.Extra{Created: now, Start: start, End: start.Add(2 * time.Hour), Count: 1, Target: 3}
+	s := State{InletC: inlet, TankC: 65, Inputs: schedule.Inputs{Extras: []schedule.Extra{x}}}
+	check := func(at time.Time, showers int, on bool) {
+		t.Helper()
+		s.Now = at
+		d := Decide(p, s)
+		if d.On != on || d.Need.Showers != showers || (showers == 3 && d.Need.Reason != "docce extra") {
+			t.Fatalf("unexpected decision at %v: %+v", at, d)
+		}
+	}
+	check(now.Add(-time.Second), 2, false)
+	check(now, 2, true)
+	check(start, 3, true)
+	check(x.End, 2, false)
+	s.TankC = 88
+	check(start, 3, false)
+	s.TankC = 65
+	s.Inputs.Extras[0].Retired = now.Add(time.Minute)
+	check(now, 2, true)
+	check(start, 2, false)
+	// Extra demand must never lower a larger ordinary requirement.
+	s.Inputs.Extras[0].Retired = time.Time{}
+	s.Inputs.Extras[0].Target = 1
+	check(start, 2, false)
+}

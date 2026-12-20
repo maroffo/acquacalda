@@ -14,6 +14,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/maroffo/acquacalda/internal/schedule"
+
 	_ "modernc.org/sqlite" // registers the "sqlite" driver
 )
 
@@ -44,6 +46,14 @@ CREATE TABLE IF NOT EXISTS overrides (
 	end_ts INTEGER NOT NULL,
 	source TEXT NOT NULL,
 	PRIMARY KEY (start_ts, source)
+);
+CREATE TABLE IF NOT EXISTS extra_showers (
+	created INTEGER PRIMARY KEY,
+	start_ts INTEGER NOT NULL,
+	end_ts INTEGER NOT NULL,
+	retired INTEGER,
+	count INTEGER NOT NULL CHECK(count IN (1, 2)),
+	target INTEGER NOT NULL CHECK(target >= count)
 );
 CREATE TABLE IF NOT EXISTS decisions (
 	ts INTEGER PRIMARY KEY,
@@ -477,4 +487,54 @@ func parseBoolText(s string) (bool, error) {
 	default:
 		return false, fmt.Errorf("store: at_home value %q, want true or false", s)
 	}
+}
+
+// SetExtra replaces the one outstanding reservation or cancels it with count zero.
+// Retain the old deadline so cancellation cannot rewrite past preheating.
+func (s *Store) SetExtra(ctx context.Context, x schedule.Extra) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	at := x.Created.Unix()
+	if _, err := tx.ExecContext(ctx, `UPDATE extra_showers SET retired = ?
+		WHERE retired IS NULL AND end_ts > ?`, at, at); err != nil {
+		return err
+	}
+	if x.Count != 0 {
+		_, err = tx.ExecContext(ctx, `INSERT OR REPLACE INTO extra_showers
+			(created, start_ts, end_ts, count, target) VALUES (?, ?, ?, ?, ?)`,
+			at, x.Start.Unix(), x.End.Unix(), x.Count, x.Target)
+		if err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// Extras includes future reservations already known during [from, to).
+func (s *Store) Extras(ctx context.Context, from, to time.Time) ([]schedule.Extra, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT created, start_ts, end_ts, retired, count, target
+		FROM extra_showers WHERE created < ? AND end_ts > ? AND (retired IS NULL OR retired > ?)
+		ORDER BY created`, to.Unix(), from.Unix(), from.Unix())
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []schedule.Extra
+	for rows.Next() {
+		var x schedule.Extra
+		var created, start, end int64
+		var retired sql.NullInt64
+		if err := rows.Scan(&created, &start, &end, &retired, &x.Count, &x.Target); err != nil {
+			return nil, err
+		}
+		x.Created, x.Start, x.End = time.Unix(created, 0), time.Unix(start, 0), time.Unix(end, 0)
+		if retired.Valid {
+			x.Retired = time.Unix(retired.Int64, 0)
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
 }
