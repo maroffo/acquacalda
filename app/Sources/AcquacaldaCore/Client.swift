@@ -76,6 +76,12 @@ public struct Client: Sendable {
         return try Self.decode(T.self, from: data)
     }
 
+    public func forecast() async throws -> Forecast { try await request("forecast") }
+
+    private func comparison(_ preview: Bool) -> [URLQueryItem] {
+        preview ? [URLQueryItem(name: "forecast", value: "24h")] : []
+    }
+
     public func status() async throws -> Status { try await request("status") }
 
     private func period(_ from: Date, _ to: Date) -> [URLQueryItem] {
@@ -102,7 +108,8 @@ public struct Client: Sendable {
         guard (1...2).contains(count) else { throw ClientError.invalidReply }
         let body = try JSONEncoder().encode(Request(count: count, at: at?.ISO8601Format()))
         let plan: ExtraPlan = try await request(preview ? "extra-showers/preview" : "extra-showers",
-                                                method: preview ? "POST" : "PUT", body: body)
+                                                method: preview ? "POST" : "PUT", query: comparison(preview),
+                                                body: body)
         guard plan.count == count, plan.target >= count, plan.end.timeIntervalSince(plan.start) == 7200,
               at == nil || plan.start.ISO8601Format() == at?.ISO8601Format(),
               preview || plan.canReserve else { throw ClientError.invalidReply }
@@ -162,7 +169,8 @@ extension Client {
         let edit = Edit(action: to == nil ? "cancel" : "postpone", start: window.start.ISO8601Format(),
                         end: window.end.ISO8601Format(), remaining: window.remaining, to: to?.ISO8601Format())
         let plan: ChangePlan = try await request(preview ? "shower-changes/preview" : "shower-changes",
-                                                 method: preview ? "POST" : "PUT", body: JSONEncoder().encode(edit))
+                                                 method: preview ? "POST" : "PUT", query: comparison(preview),
+                                                 body: JSONEncoder().encode(edit))
         guard plan.start == window.start, plan.end == window.end, plan.to?.ISO8601Format() == edit.to,
               plan.before > 0, plan.after == plan.before - 1,
               preview ? plan.id == 0 : (plan.id > 0 && plan.canConfirm) else { throw ClientError.invalidReply }

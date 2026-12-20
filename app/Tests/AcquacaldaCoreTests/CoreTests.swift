@@ -292,6 +292,7 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
         let body = try #require(request.httpBody)
         let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
         let preview = request.httpMethod == "POST"
+        #expect(request.url?.query == (preview ? "forecast=24h" : nil))
         #expect(request.url?.path == (preview ? "/v1/extra-showers/preview" : "/v1/extra-showers"))
         #expect(request.value(forHTTPHeaderField: "Authorization") != nil)
         if json["count"] as? Int == 0 {
