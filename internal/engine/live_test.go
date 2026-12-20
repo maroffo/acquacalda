@@ -196,3 +196,7 @@ func (r *liveReplay) observe() (visible, pending time.Duration) {
 func (sampleTrace) Extras(context.Context, time.Time, time.Time) ([]schedule.Extra, error) {
 	return nil, nil
 }
+
+func (sampleTrace) Changes(context.Context, time.Time, time.Time) ([]schedule.Change, error) {
+	return nil, nil
+}

@@ -78,21 +78,15 @@ const (
 // Decide applies, in order: manual override, weekly full charge, required temperature with
 // hysteresis. RequiredC, TargetC and Need are filled in whatever the reason.
 func Decide(p Params, s State) Decision {
-	need := p.Rules.Floor(s.Now, s.Inputs)
+	need := p.Rules.Planned(s.Now, s.Now, s.Inputs)
 	required := requiredC(p, s, need)
-	// Evaluate reservations at their exact deadline, separately from the
-	// ordinary floor scan whose upper bound excludes exceptional demand.
-	for _, x := range s.Inputs.Extras {
-		if !x.Known(s.Now) {
-			continue
-		}
-		if !s.Now.Before(x.Start) && x.Target > need.Showers {
-			need = schedule.Need{Showers: x.Target, Reason: "docce extra"}
-		}
-		lead := max(time.Duration(0), x.Start.Sub(s.Now)-p.PreheatMargin)
-		target := p.Tank.TempFor(float64(x.Target), s.InletC)
+	// Also consider exact boundaries between samples of the horizon.
+	s.Inputs.Boundaries(s.Now, func(at time.Time) {
+		showers := p.Rules.Planned(at, s.Now, s.Inputs).Showers
+		lead := max(time.Duration(0), at.Sub(s.Now)-p.PreheatMargin)
+		target := p.Tank.TempFor(float64(showers), s.InletC)
 		required = max(required, target-p.Tank.HeatRateKPerHour()*lead.Hours())
-	}
+	})
 	required = min(required, p.Tank.CutoffC)
 	d := Decision{
 		RequiredC: required,
@@ -120,13 +114,22 @@ func Decide(p Params, s State) Decision {
 // needs minus what the heater can add between now and then (after the preheat margin). now is
 // the floor at offset zero, already computed by the caller.
 //
-// The scan stops as soon as no later sample can raise the result: a floor never exceeds
-// Rules.BaseShowers, so no sample can ask for more than TempFor(BaseShowers) minus its decay,
-// and the decay only grows with the offset.
+// Include temporary demand in the upper bound before stopping the scan early.
 func requiredC(p Params, s State, now schedule.Need) float64 {
 	rate := p.Tank.HeatRateKPerHour()
 	margin := p.PreheatMargin.Hours()
-	upper := p.Tank.TempFor(float64(p.Rules.BaseShowers), s.InletC)
+	limit := p.Rules.BaseShowers
+	for _, x := range s.Inputs.Extras {
+		if x.Known(s.Now) {
+			limit = max(limit, x.Target)
+		}
+	}
+	for _, c := range s.Inputs.Changes {
+		if !c.To.IsZero() && c.Known(s.Now) {
+			limit++
+		}
+	}
+	upper := p.Tank.TempFor(float64(limit), s.InletC)
 	best := p.Tank.TempFor(float64(now.Showers), s.InletC)
 	if p.Step <= 0 {
 		return best
@@ -136,7 +139,7 @@ func requiredC(p Params, s State, now schedule.Need) float64 {
 		if upper-decay <= best {
 			break
 		}
-		showers := p.Rules.Floor(s.Now.Add(off), s.Inputs).Showers
+		showers := p.Rules.Planned(s.Now.Add(off), s.Now, s.Inputs).Showers
 		best = max(best, p.Tank.TempFor(float64(showers), s.InletC)-decay)
 	}
 	return best

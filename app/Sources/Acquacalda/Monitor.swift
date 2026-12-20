@@ -8,6 +8,7 @@ import ServiceManagement
 
 @MainActor @Observable
 final class Monitor {
+    var showerManager: ShowerManagerModel?
     var extraEditor: ExtraEditorModel?
     let client = Client()
     let history = HistoryModel()
@@ -90,6 +91,23 @@ final class Monitor {
         }
     }
 
+    func applyChange(_ window: ShowerWindow, to date: Date?) {
+        command {
+            let plan = try await self.client.changeShower(window, to: date, preview: false)
+            self.history.reload += 1
+            if date == nil { return "Una doccia annullata." }
+            return plan.issue == "uncertain" ? "Doccia posticipata. Riserva incerta." : "Doccia posticipata."
+        }
+    }
+
+    func restoreChange(_ id: Int) {
+        command {
+            try await self.client.restoreShower(id)
+            self.history.reload += 1
+            return "Programma ripristinato per una doccia."
+        }
+    }
+
     func reserveExtra(_ count: Int, at: Date?) {
         command {
             let plan = try await self.client.extraShowers(count: count, at: at, preview: false)
@@ -119,8 +137,10 @@ final class Monitor {
             do {
                 feedback = try await action()
                 try await Task.sleep(for: .seconds(1))
+            } catch ClientError.http(409) {
+                feedback = "Il programma è cambiato. Riapri Gestisci docce."
             } catch ClientError.http(422) {
-                feedback = "Stima cambiata. Verifica di nuovo le docce extra."
+                feedback = "Stima cambiata. Verifica di nuovo la riserva."
             } catch {
                 feedback = "Comando non confermato. Verifica il servizio."
             }

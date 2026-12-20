@@ -521,3 +521,41 @@ func TestExtraShowers(t *testing.T) {
 	s.Inputs.Extras[0].Target = 1
 	check(start, 2, false)
 }
+
+func TestOneShowerChange(t *testing.T) {
+	p := testParams(time.UTC)
+	p.Rules.Night = schedule.Window{}
+	p.Rules.Day = schedule.Window{}
+	p.WeeklyCharge = WeeklyCharge{}
+	now := time.Unix(1800000000, 0).UTC()
+	end := now.Add(4 * time.Hour)
+	to := end.Add(3 * time.Hour)
+	change := schedule.Change{Created: now, Start: now, End: end, To: to}
+	state := State{TankC: 50, InletC: inlet, Inputs: schedule.Inputs{Changes: []schedule.Change{change}}}
+	check := func(at time.Time, want int, on bool) {
+		t.Helper()
+		state.Now = at
+		d := Decide(p, state)
+		if d.Need.Showers != want || d.On != on {
+			t.Fatalf("at %v: got %+v, want %d %v", at, d, want, on)
+		}
+	}
+	check(now.Add(-time.Second), 2, true)
+	check(now, 1, false)
+	check(end.Add(-time.Minute), 1, true)
+	check(end, 2, true)
+	state.TankC = 68
+	check(to.Add(-15*time.Minute), 2, true)
+	check(to, 3, true)
+	check(to.Add(2*time.Hour), 2, false)
+	state.Inputs.Changes[0].Retired = now.Add(time.Hour)
+	check(to, 2, false)
+	check(now, 1, false)
+	state.Inputs.Changes = []schedule.Change{change, change}
+	check(now, 0, false)
+	check(to, 4, true)
+	state.Inputs.Changes[0].To = time.Time{}
+	check(to, 3, true)
+	state.Inputs.Changes[1].To = time.Time{}
+	check(to, 2, false)
+}

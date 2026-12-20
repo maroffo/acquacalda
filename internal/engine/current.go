@@ -96,14 +96,7 @@ func Current(ctx context.Context, d Deps, from, now time.Time, prior store.Estim
 	advance(&state, p.Tank, now, until)
 	rep := shadow.Report{FinalC: state.TankC, FinalOn: state.On && !now.After(until), LastCutoff: state.LastCutoff}
 	dec := decide(p, rep, now, now, stale, inlet, manual, sched)
-	for _, x := range sched.Extras {
-		if x.Known(now) {
-			dec.ExtraBoundary = x.End
-			if now.Before(x.Start) {
-				dec.ExtraBoundary = x.Start
-			}
-		}
-	}
+	dec.ExtraBoundary = sched.NextBoundary(now)
 	dec.Uncertainty = uncertainty(a, state.MeterCutoff)
 	dec.Uncertain = dec.Uncertainty != ""
 	if dec.Uncertain && dec.Reason == policy.ReasonReady {

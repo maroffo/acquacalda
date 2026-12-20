@@ -573,3 +573,37 @@ func TestExtraHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestShowerChanges(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	x := schedule.Change{Created: at(0), Start: at(2), End: at(9), To: at(20)}
+	id, err := s.AddChange(ctx, x)
+	if err != nil {
+		t.Fatal(err)
+	}
+	x.To = time.Time{}
+	second, err := s.AddChange(ctx, x)
+	if err != nil || id == second {
+		t.Fatal("independent changes must have distinct IDs")
+	}
+	xs, err := s.Changes(ctx, at(10), at(15))
+	if err != nil || len(xs) != 1 || xs[0].ID != id || !xs[0].To.Equal(at(20)) {
+		t.Fatal("expected only postponed reservation")
+	}
+	ok, err := s.RestoreChange(ctx, id, at(5))
+	if err != nil || !ok {
+		t.Fatal("restore failed")
+	}
+	xs, err = s.Changes(ctx, at(5), at(30))
+	if err != nil || len(xs) != 1 || xs[0].ID != second || !xs[0].To.IsZero() {
+		t.Fatal("wrong change restored")
+	}
+	xs, err = s.Changes(ctx, at(0), at(30))
+	if err != nil || len(xs) != 2 || !xs[0].Known(at(4)) || xs[0].Known(at(5)) {
+		t.Fatal("history lost")
+	}
+	if ok, err := s.RestoreChange(ctx, second, at(10)); err != nil || ok {
+		t.Fatal("expired change restored")
+	}
+}

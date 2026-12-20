@@ -50,6 +50,7 @@ type Store interface {
 	Samples(ctx context.Context, from, to time.Time) ([]store.Sample, error)
 	Events(ctx context.Context, from, to time.Time) ([]store.Event, error)
 	AtHomeIntervals(ctx context.Context, from, to time.Time) ([]store.Interval, error)
+	Changes(ctx context.Context, from, to time.Time) ([]schedule.Change, error)
 	Extras(ctx context.Context, from, to time.Time) ([]schedule.Extra, error)
 	Overrides(ctx context.Context, from, to time.Time) ([]store.Override, error)
 }
@@ -607,10 +608,15 @@ func (d Deps) inputs(ctx context.Context, from, to time.Time) (schedule.Inputs, 
 	if err != nil {
 		return schedule.Inputs{}, nil, fmt.Errorf("engine: %w", err)
 	}
+	changes, err := d.Store.Changes(ctx, from, to)
+	if err != nil {
+		return schedule.Inputs{}, nil, fmt.Errorf("engine: %w", err)
+	}
 	in := schedule.Inputs{
-		Extras: extras,
-		Events: make([]schedule.Event, len(events)),
-		AtHome: make([]schedule.Interval, len(atHome)),
+		Changes: changes,
+		Extras:  extras,
+		Events:  make([]schedule.Event, len(events)),
+		AtHome:  make([]schedule.Interval, len(atHome)),
 	}
 	for i, e := range events {
 		in.Events[i] = schedule.Event{Title: e.Title, Start: e.Start, End: e.End}

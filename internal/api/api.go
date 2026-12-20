@@ -19,6 +19,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/maroffo/acquacalda/internal/config"
@@ -45,6 +46,8 @@ const (
 // Store is the part of the service store the API uses.
 type Store interface {
 	engine.Store
+	AddChange(context.Context, schedule.Change) (int64, error)
+	RestoreChange(context.Context, int64, time.Time) (bool, error)
 	SetExtra(context.Context, schedule.Extra) error
 	LatestEstimate(context.Context) (store.Estimate, error)
 	LatestSample(ctx context.Context) (store.Sample, bool, error)
@@ -74,6 +77,7 @@ type Options struct {
 
 // Server is the HTTP API.
 type Server struct {
+	edits      sync.Mutex // keep the schedule stable through validation and confirmation
 	o          Options
 	mux        *http.ServeMux
 	reportSlot chan struct{} // holds a token while an on-demand report is evaluated
@@ -104,6 +108,9 @@ func New(o Options) *Server {
 	s.route("/v1/report", http.MethodGet, s.report)
 	s.route("/v1/calendar", http.MethodPut, s.putCalendar)
 	s.route("/v1/settings/at-home", http.MethodPut, s.putAtHome)
+	s.route("/v1/showers", http.MethodGet, s.showers)
+	s.route("/v1/shower-changes", http.MethodPut, s.changeShower)
+	s.route("/v1/shower-changes/preview", http.MethodPost, s.changeShower)
 	s.route("/v1/extra-showers", http.MethodPut, s.extraShowers)
 	s.route("/v1/extra-showers/preview", http.MethodPost, s.extraShowers)
 	s.route("/v1/heat-now", http.MethodPost, s.heatNow)
@@ -523,6 +530,8 @@ func (s *Server) putCalendar(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, fmt.Sprintf("periodo troppo lungo: al massimo %d giorni", int(maxSpan.Hours()/24)))
 		return
 	}
+	s.edits.Lock()
+	defer s.edits.Unlock()
 	if err := s.o.Store.ReplaceEvents(r.Context(), u.From, u.To, events); err != nil {
 		s.internal(w, r, err)
 		return
@@ -547,6 +556,8 @@ func (s *Server) putAtHome(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, `manca il campo "on" (true o false)`)
 		return
 	}
+	s.edits.Lock()
+	defer s.edits.Unlock()
 	if err := s.o.Store.SetAtHome(r.Context(), s.o.Now(), *body.On); err != nil {
 		s.internal(w, r, err)
 		return
@@ -648,6 +659,10 @@ func (s *Server) extraShowers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	preview := r.Method == http.MethodPost
+	if !preview {
+		s.edits.Lock()
+		defer s.edits.Unlock()
+	}
 	if body.Count == nil || *body.Count < 0 || *body.Count > 2 || (*body.Count == 0 && (preview || body.At != nil)) {
 		writeError(w, 400, "indica una o due docce extra, oppure zero per annullare")
 		return

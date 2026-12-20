@@ -761,6 +761,7 @@ func TestBearerRequiredBeforeDispatch(t *testing.T) {
 	for _, route := range []struct{ method, path string }{
 		{"GET", "status"}, {"GET", "cycles"}, {"GET", "series"}, {"GET", "daily"}, {"GET", "report"},
 		{"PUT", "calendar"}, {"PUT", "settings/at-home"}, {"POST", "heat-now"}, {"PUT", "extra-showers"}, {"POST", "extra-showers/preview"},
+		{"GET", "showers"}, {"PUT", "shower-changes"}, {"POST", "shower-changes/preview"},
 	} {
 		for _, headers := range [][]string{
 			nil, {"Bearer "}, {"Bearer " + strings.Repeat("b", 64)}, {"Basic " + testToken},

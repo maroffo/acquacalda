@@ -78,6 +78,7 @@ struct ExtraEditor: View {
                 Spacer()
                 Button(monitor.status?.extra == nil ? "Conferma" : "Sostituisci") {
                     monitor.reserveExtra(choice.count, at: choice.date)
+                    monitor.showerManager = nil
                     close()
                 }
                 .buttonStyle(.borderedProminent)
@@ -101,7 +102,8 @@ struct ExtraEditor: View {
     }
 
     @ViewBuilder private func details(_ p: ExtraPlan) -> some View {
-        Text(p.target == 1 ? "1 doccia in totale" : "\(p.target) docce in totale").font(.headline)
+        let total = p.total ?? p.target
+        Text(total == 1 ? "1 doccia in totale" : "\(total) docce in totale").font(.headline)
         Text(extraInterval(p.start, p.end)).foregroundStyle(.secondary)
         if let decision = monitor.decision, !decision.stale, !decision.isUncertain, let ready = decision.showers {
             Text("Disponibili ora · " + ready.formatted(.number.precision(.fractionLength(1)).rounded(rule: .down)))

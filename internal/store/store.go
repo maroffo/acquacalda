@@ -47,6 +47,15 @@ CREATE TABLE IF NOT EXISTS overrides (
 	source TEXT NOT NULL,
 	PRIMARY KEY (start_ts, source)
 );
+CREATE TABLE IF NOT EXISTS shower_changes (
+	id INTEGER PRIMARY KEY,
+	created INTEGER NOT NULL,
+	start_ts INTEGER NOT NULL,
+	end_ts INTEGER NOT NULL CHECK(end_ts > start_ts),
+	destination INTEGER CHECK(destination >= end_ts),
+	expiry INTEGER NOT NULL,
+	retired INTEGER
+);
 CREATE TABLE IF NOT EXISTS extra_showers (
 	created INTEGER PRIMARY KEY,
 	start_ts INTEGER NOT NULL,

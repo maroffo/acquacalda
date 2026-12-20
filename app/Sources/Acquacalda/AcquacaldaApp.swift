@@ -50,6 +50,8 @@ private struct Controls: View {
             }
             if let editor = monitor.extraEditor {
                 ExtraEditor(monitor: monitor, model: editor) { monitor.extraEditor = nil }
+            } else if let manager = monitor.showerManager {
+                ShowerManager(monitor: monitor, model: manager)
             } else {
                 summary
                 Divider()
@@ -57,17 +59,16 @@ private struct Controls: View {
                     Toggle("A casa", isOn: Binding(get: { monitor.atHome }, set: monitor.changeHome))
                     if let x = monitor.status?.extra {
                         HStack {
-                            Text("+\(x.count) · \(x.target) in totale").bold()
+                            Text(x.count == 1 ? "+1 doccia extra" : "+\(x.count) docce extra").bold()
                             Spacer()
                             Button("Annulla extra", action: monitor.cancelExtra)
                         }
                         Text(extraInterval(x.start, x.end)).font(.callout)
                     }
                     Button {
-                        monitor.extraEditor = ExtraEditorModel(monitor.status?.extra)
+                        monitor.showerManager = ShowerManagerModel()
                     } label: {
-                        Label(monitor.status?.extra == nil ? "Docce extra…" : "Modifica docce extra…",
-                              systemImage: "shower")
+                        Label("Gestisci docce…", systemImage: "shower")
                             .frame(maxWidth: .infinity)
                     }
                     .controlSize(.large)
