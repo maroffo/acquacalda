@@ -8,6 +8,24 @@ public struct Forecast: Decodable, Sendable {
     public let issue: String?
     public let current, proposed: Scenario?
 
+    private enum CodingKeys: String, CodingKey { case from, to, issue, current, proposed }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        from = try c.decode(Date.self, forKey: .from)
+        to = try c.decode(Date.self, forKey: .to)
+        issue = try c.decodeIfPresent(String.self, forKey: .issue)
+        current = try c.decodeIfPresent(Scenario.self, forKey: .current)
+        proposed = try c.decodeIfPresent(Scenario.self, forKey: .proposed)
+        guard to.timeIntervalSince(from) == 86400, (issue == nil) == (current != nil),
+              proposed == nil || current != nil else { throw ClientError.invalidReply }
+        for run in [current, proposed].compactMap({ $0 }) {
+            guard run.points.first?.at == from, run.points.last?.at == to,
+                  zip(run.points, run.points.dropFirst()).allSatisfy({ $0.at < $1.at })
+            else { throw ClientError.invalidReply }
+        }
+    }
+
     public var costChange: Double? {
         guard let current, let proposed else { return nil }
         return proposed.eur - current.eur

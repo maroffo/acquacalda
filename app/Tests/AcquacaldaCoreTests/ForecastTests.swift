@@ -49,3 +49,15 @@ private func scenario(_ price: Double) -> String {
     #expect(uncertain.issue == "uncertain" && uncertain.current == nil)
     #expect(uncertain.costChange == nil)
 }
+
+@Test func forecastRejectsBrokenAxis() throws {
+    let reversed = #""from":"1970-01-02T00:00:00Z","to":"1970-01-01T00:00:00Z""#
+    let incomplete = scenario(0.5).replacingOccurrences(of: "1970-01-02", with: "1970-01-01")
+    for json in ["{\(reversed),\"current\":\(scenario(0.5))}",
+                 "{\(range),\"current\":\(incomplete)}",
+                 "{\(range),\"current\":\(scenario(0.5)),\"proposed\":\(incomplete)}"] {
+        #expect(throws: ClientError.invalidReply) {
+            try Client.decode(Forecast.self, from: Data(json.utf8))
+        }
+    }
+}
