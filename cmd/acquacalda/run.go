@@ -265,12 +265,18 @@ func (s *service) evaluate(ctx context.Context, cache *engine.Cache, kick, first
 				}
 			}
 		}
+		// Expire reservations even between regular evaluations.
+		var boundary <-chan time.Time
+		if dec := cache.Current(); dec != nil && !dec.ExtraBoundary.IsZero() {
+			boundary = time.After(dec.ExtraBoundary.Sub(s.now()))
+		}
 		report = true
 		select {
 		case <-ctx.Done():
 			return
 		case <-t.C:
 		case <-kick:
+		case <-boundary:
 		case <-changed:
 			report = false
 		}

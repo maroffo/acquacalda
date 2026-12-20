@@ -591,3 +591,24 @@ func TestRecentSampleExpiresAfterFailedStartupRead(t *testing.T) {
 	}
 	onlyReads(t, plug, 0)
 }
+
+func TestDryRunExtraShowers(t *testing.T) {
+	plug := newFakePlug(t)
+	plug.idle.Store(true)
+	rs := startService(t, plug, history())
+	rs.waitDecision("initial decision", func(s statusView) bool { return s.Evaluation.Decision.NeedReason == "giorno" })
+	for _, body := range []string{`{"count":1}`, `{"count":0}`} {
+		if code, _ := rs.call(http.MethodPut, "/v1/extra-showers", body); code != 200 {
+			t.Fatalf("reservation: %d", code)
+		}
+		want := "docce extra"
+		if body == `{"count":0}` {
+			want = "giorno"
+		}
+		rs.waitDecision(want, func(s statusView) bool { return s.Evaluation.Decision.NeedReason == want })
+	}
+	if err := rs.stop(); err != nil {
+		t.Fatal(err)
+	}
+	onlyReads(t, plug, 2)
+}

@@ -23,6 +23,7 @@ import (
 
 	"github.com/maroffo/acquacalda/internal/config"
 	"github.com/maroffo/acquacalda/internal/engine"
+	"github.com/maroffo/acquacalda/internal/schedule"
 	"github.com/maroffo/acquacalda/internal/store"
 	"github.com/maroffo/acquacalda/internal/termometri"
 )
@@ -44,6 +45,8 @@ const (
 // Store is the part of the service store the API uses.
 type Store interface {
 	engine.Store
+	SetExtra(context.Context, schedule.Extra) error
+	LatestEstimate(context.Context) (store.Estimate, error)
 	LatestSample(ctx context.Context) (store.Sample, bool, error)
 	ReplaceEvents(ctx context.Context, from, to time.Time, events []store.Event) error
 	SetAtHome(ctx context.Context, at time.Time, on bool) error
@@ -101,6 +104,8 @@ func New(o Options) *Server {
 	s.route("/v1/report", http.MethodGet, s.report)
 	s.route("/v1/calendar", http.MethodPut, s.putCalendar)
 	s.route("/v1/settings/at-home", http.MethodPut, s.putAtHome)
+	s.route("/v1/extra-showers", http.MethodPut, s.extraShowers)
+	s.route("/v1/extra-showers/preview", http.MethodPost, s.extraShowers)
 	s.route("/v1/heat-now", http.MethodPost, s.heatNow)
 	s.mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		writeError(w, http.StatusNotFound, "percorso non trovato")
@@ -191,6 +196,7 @@ func (s *Server) internal(w http.ResponseWriter, r *http.Request, err error) {
 
 // Status is the body of GET /v1/status.
 type Status struct {
+	Extra      *schedule.Extra   `json:"extra,omitempty"`
 	Mode       string            `json:"mode"`
 	Now        time.Time         `json:"now"`
 	Plug       *PlugStatus       `json:"plug"`
@@ -228,6 +234,16 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	}
 	if ok {
 		out.Plug = &PlugStatus{At: latest.At, On: latest.On, PowerW: latest.PowerW}
+	}
+	extras, err := s.o.Store.Extras(ctx, now, now.Add(time.Second))
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	for _, x := range extras {
+		if x.Known(now) {
+			out.Extra = &x
+		}
 	}
 	dec := s.o.Cache.Current()
 	if res, ok := s.o.Cache.Get(); ok || dec != nil {
@@ -618,4 +634,63 @@ func (s *Server) daily(w http.ResponseWriter, r *http.Request) {
 		Days        []engine.Day `json:"days"`
 		Approximate bool         `json:"approximate"`
 	}{from, to, result.Days, result.Approximate})
+}
+
+// A PUT replaces the outstanding request. POST previews without writing.
+// Cancellation is always possible, even when the estimate is unavailable.
+func (s *Server) extraShowers(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		Count *int       `json:"count"`
+		At    *time.Time `json:"at"`
+	}
+	if err := DecodeJSON(r.Body, &body); err != nil {
+		writeError(w, 400, err.Error())
+		return
+	}
+	preview := r.Method == http.MethodPost
+	if body.Count == nil || *body.Count < 0 || *body.Count > 2 || (*body.Count == 0 && (preview || body.At != nil)) {
+		writeError(w, 400, "indica una o due docce extra, oppure zero per annullare")
+		return
+	}
+	now := s.o.Now().Truncate(time.Second)
+	start := now
+	if body.At != nil {
+		start = body.At.Truncate(time.Second)
+		if start.Before(now) || start.After(now.Add(24*time.Hour)) {
+			writeError(w, 400, "scegli un orario nelle prossime 24 ore")
+			return
+		}
+	}
+	ctx := r.Context()
+	plan := engine.ExtraPlan{Extra: schedule.Extra{Created: now}}
+	if *body.Count > 0 {
+		state, err := s.o.Store.LatestEstimate(ctx)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		plan, err = engine.PlanExtra(ctx, s.deps(), now, start, *body.Count, s.o.Cache.Current(), state)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		if preview {
+			writeJSON(w, http.StatusOK, plan)
+			return
+		}
+		if plan.Issue != "" && plan.Issue != "uncertain" {
+			writeJSON(w, http.StatusUnprocessableEntity, plan)
+			return
+		}
+	}
+	if err := s.o.Store.SetExtra(ctx, plan.Extra); err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	s.o.Changed()
+	if plan.Count == 0 {
+		writeJSON(w, http.StatusOK, map[string]int{"count": 0})
+		return
+	}
+	writeJSON(w, http.StatusOK, plan)
 }
