@@ -97,6 +97,25 @@ public struct Client: Sendable {
         guard reply.on == on else { throw ClientError.invalidReply }
     }
 
+    public func extraShowers(count: Int, at: Date?, preview: Bool) async throws -> ExtraPlan {
+        struct Request: Encodable { let count: Int; let at: String? }
+        guard (1...2).contains(count) else { throw ClientError.invalidReply }
+        let body = try JSONEncoder().encode(Request(count: count, at: at?.ISO8601Format()))
+        let plan: ExtraPlan = try await request(preview ? "extra-showers/preview" : "extra-showers",
+                                                method: preview ? "POST" : "PUT", body: body)
+        guard plan.count == count, plan.target >= count, plan.end.timeIntervalSince(plan.start) == 7200,
+              at == nil || plan.start.ISO8601Format() == at?.ISO8601Format(),
+              preview || plan.canReserve else { throw ClientError.invalidReply }
+        return plan
+    }
+
+    public func cancelExtra() async throws {
+        struct Receipt: Decodable { let count: Int }
+        let receipt: Receipt = try await request("extra-showers", method: "PUT",
+                                                  body: Data(#"{"count":0}"#.utf8))
+        guard receipt.count == 0 else { throw ClientError.invalidReply }
+    }
+
     public func heatNow() async throws -> Date {
         struct Override: Decodable { let end: Date }
         let reply: Override = try await request("heat-now", method: "POST")

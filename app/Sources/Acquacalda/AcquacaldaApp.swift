@@ -48,34 +48,55 @@ private struct Controls: View {
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.secondary.opacity(0.13), in: Capsule())
             }
-            summary
-            Divider()
-            Group {
-                Toggle("A casa", isOn: Binding(get: { monitor.atHome }, set: monitor.changeHome))
-                Button(action: monitor.heat) {
-                    Label("Scalda adesso · 2 ore", systemImage: "flame")
-                        .frame(maxWidth: .infinity)
+            if let editor = monitor.extraEditor {
+                ExtraEditor(monitor: monitor, model: editor) { monitor.extraEditor = nil }
+            } else {
+                summary
+                Divider()
+                Group {
+                    Toggle("A casa", isOn: Binding(get: { monitor.atHome }, set: monitor.changeHome))
+                    if let x = monitor.status?.extra {
+                        HStack {
+                            Text("+\(x.count) · \(x.target) in totale").bold()
+                            Spacer()
+                            Button("Annulla extra", action: monitor.cancelExtra)
+                        }
+                        Text(extraInterval(x.start, x.end)).font(.callout)
+                    }
+                    Button {
+                        monitor.extraEditor = ExtraEditorModel(monitor.status?.extra)
+                    } label: {
+                        Label(monitor.status?.extra == nil ? "Docce extra…" : "Modifica docce extra…",
+                              systemImage: "shower")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.large)
+                    Button(action: monitor.heat) {
+                        Label("Scalda adesso · 2 ore", systemImage: "flame")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.large)
                 }
-                .controlSize(.large)
-            }
-            .disabled(monitor.busy || monitor.status?.mode != "dry-run")
-            Text("In dry run cambia solo la simulazione. La presa resta invariata.")
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let feedback = monitor.feedback { Text(feedback).font(.callout) }
-            Divider()
-            Toggle("Apri all’accesso", isOn: Binding(get: { monitor.login }, set: monitor.setLogin))
-            if let note = monitor.loginNote { Text(note).font(.callout) }
-            HStack {
-                Button("Apri grafici") {
-                    dismiss()
-                    openWindow(id: "history")
-                    NSApp.activate()
+                .disabled(monitor.busy || monitor.status?.mode != "dry-run")
+                Text("In dry run cambia solo la simulazione. La presa resta invariata.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if let feedback = monitor.feedback { Text(feedback).font(.callout) }
+                Divider()
+                Toggle("Apri all’accesso", isOn: Binding(get: { monitor.login }, set: monitor.setLogin))
+                if let note = monitor.loginNote { Text(note).font(.callout) }
+                HStack {
+                    Button("Apri grafici") {
+                        dismiss()
+                        openWindow(id: "history")
+                        NSApp.activate()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Spacer()
+                    Button("Esci") { NSApp.terminate(nil) }.keyboardShortcut("q")
                 }
-                .buttonStyle(.borderedProminent)
-                Spacer()
-                Button("Esci") { NSApp.terminate(nil) }.keyboardShortcut("q")
             }
         }
+        .environment(\.locale, Locale(identifier: "it_IT"))
         .toggleStyle(.switch)
         .padding(18)
         .frame(width: 320)

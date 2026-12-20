@@ -286,3 +286,47 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
     #expect(!ClientError.http(503).isAuthenticationFailure)
     #expect(!ClientError.calendarLimit.isAuthenticationFailure)
 }
+
+@Test func extraShowerRequests() async throws {
+    let client = Client(token: { String(repeating: "a", count: 64) }) { request in
+        let body = try #require(request.httpBody)
+        let json = try #require(JSONSerialization.jsonObject(with: body) as? [String: Any])
+        let preview = request.httpMethod == "POST"
+        #expect(request.url?.path == (preview ? "/v1/extra-showers/preview" : "/v1/extra-showers"))
+        #expect(request.value(forHTTPHeaderField: "Authorization") != nil)
+        if json["count"] as? Int == 0 {
+            #expect(request.httpMethod == "PUT" && json.count == 1)
+            return (Data(#"{"count":0}"#.utf8), 200)
+        }
+        #expect(json["count"] as? Int == 1)
+        if preview { #expect(json["at"] as? String == stamp) }
+        else { #expect(json["at"] == nil && request.httpMethod == "PUT") }
+        return (Data("""
+          {"created":"\(stamp)","start":"\(stamp)","end":"1970-01-01T02:00:00Z",
+           "count":1,"target":3,"ready_at":"1970-01-01T00:30:00Z","heating_minutes":30,"extra_eur":0.2}
+          """.utf8), 200)
+    }
+    let p = try await client.extraShowers(count: 1, at: instant, preview: true)
+    #expect(p.canReserve && p.heatingMinutes == 30 && p.extraEur == 0.2)
+    #expect(p.readyAt == instant.addingTimeInterval(1800))
+    let booked = try await client.extraShowers(count: 1, at: nil, preview: false)
+    #expect(booked.target == 3 && booked.end.timeIntervalSince(booked.start) == 7200)
+    try await client.cancelExtra()
+    await #expect(throws: ClientError.invalidReply) { try await client.extraShowers(count: 3, at: nil, preview: false) }
+}
+
+@Test func extraStatusAndCapacity() throws {
+    let status = try Client.decode(Status.self, from: Data("""
+        {"now":"\(stamp)","today":{},"mode":"dry-run","extra":{"created":"\(stamp)",
+        "start":"\(stamp)","end":"1970-01-01T02:00:00Z","count":1,"target":2}}
+        """.utf8))
+    #expect(status.extra?.target == 2)
+    for reason in ["stale", "capacity", "timeout", "uncertain"] {
+        let p = try Client.decode(ExtraPlan.self, from: Data("""
+          {"start":"\(stamp)","end":"1970-01-01T02:00:00Z","count":2,"target":4,
+           "issue":"\(reason)","ready_at":null,"heating_minutes":0,"extra_eur":0}
+          """.utf8))
+        #expect(p.canReserve == (reason == "uncertain"))
+        #expect(p.readyAt == nil)
+    }
+}
