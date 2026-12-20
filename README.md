@@ -126,8 +126,8 @@ e mostra solo le docce richieste finché la stima non torna attendibile.
 
 - **A casa** sospende la fascia diurna. L’app ricorda l’ultimo valore confermato
   dal servizio. Le modifiche fatte con altri client non sono visibili nel menu.
-- **Docce extra** permette di chiedere una o due docce in più subito o a un
-  orario nelle prossime 24 ore. Mostra una stima prima della conferma.
+- **Gestisci docce** mostra le fasce di oggi e domani. Puoi posticipare o
+  annullare una doccia programmata, ripristinarla oppure chiedere docce extra.
 - **Scalda adesso** avvia due ore di riscaldamento nella sola simulazione. La presa
   non riceve comandi.
 - **Apri all’accesso** è attivo per impostazione predefinita. Se macOS richiede
@@ -139,10 +139,37 @@ e mostra solo le docce richieste finché la stima non torna attendibile.
   La soglia richiesta può essere negativa se c’è ancora molto tempo per scaldare.
 - **Esci** chiude l’app. Il servizio continua a funzionare con gli ultimi eventi ricevuti.
 
+### Docce programmate
+
+Apri **Gestisci docce** e scegli **Modifica** accanto alla fascia che ti
+interessa. Ogni modifica riguarda una doccia, senza nomi. L’app mostra la
+riserva prima e dopo la modifica. Per una fascia già iniziata la modifica
+vale da adesso. Quando la riserva è continua, il menu divide la giornata
+a mezzogiorno e a mezzanotte per tenere separate mattina e sera.
+
+- **Annulla doccia** riduce di uno la riserva solo nella fascia scelta.
+  Se erano previste due docce ne rimane una. Puoi ripetere l’operazione
+  finché ci sono docce ordinarie nella fascia.
+- **Posticipa** toglie una doccia dalla fascia originale e la aggiunge per
+  due ore a partire dal nuovo orario, anche in fascia di risparmio.
+  Scegli un orario dalla fine della fascia originale in poi, entro 48 ore
+  da adesso. **Domani mattina** propone l’inizio della prima fascia mattutina
+  disponibile nel programma di domani. L’anteprima mostra il totale al nuovo
+  orario e segnala eventuali ritardi o incertezze. Se lo spostamento è
+  impossibile, la riserva originale rimane intatta.
+- **Ripristina** in **Modifiche attive** rimuove entrambi gli effetti di uno
+  spostamento o revoca l’annullamento. Rimane disponibile fino alla scadenza,
+  anche dopo il riavvio. Lo storico della simulazione conserva le decisioni
+  già prese.
+
+Il calendario resta invariato. Le modifiche agiscono solo sulla simulazione
+e sono indipendenti dalla prenotazione extra.
+
 ### Docce extra
 
-Scegli **+1 doccia** o **+2 docce**, quindi **Subito** o **Per le…**. Il totale
-si calcola sommando le docce extra alla riserva prevista per l’ora scelta.
+Da **Gestisci docce** apri **Docce extra**. Scegli **+1 doccia** o **+2 docce**,
+quindi **Subito** o **Per le…** per un orario nelle prossime 24 ore.
+Il totale si calcola sommando le docce extra alla riserva prevista per l’ora scelta.
 Per esempio, una doccia extra porta la riserva da due a tre oppure da zero a una
 in fascia di risparmio. Se più tardi il programma normale richiede una riserva
 maggiore, prevale quella. Il servizio può anticipare il riscaldamento simulato
@@ -150,7 +177,7 @@ per raggiungere il totale in tempo.
 
 **Conferma** salva un’unica richiesta che dura due ore dall’orario scelto.
 **Sostituisci** la ricalcola e sostituisce quella precedente. **Annulla extra**
-ripristina subito il programma ordinario. La richiesta sopravvive ai riavvii.
+rimuove solo la prenotazione extra. La richiesta sopravvive ai riavvii.
 L’orario di scadenza resta fisso anche se la riserva è pronta in ritardo.
 La funzione è indipendente da **Scalda adesso**. Entrambe agiscono solo in dry run.
 
@@ -350,11 +377,27 @@ in ascolto sulla porta. Mantieni l’API su loopback.
 | GET | `/v1/report?from&to` | ricostruzione storica del dry run, senza parametri l’ultimo rapporto calcolato, un solo calcolo alla volta (503 se ce n’è già uno) |
 | PUT | `/v1/calendar` | `{"from","to","events":[{"title","start","end"}]}`: sostituisce gli eventi salvati nel periodo (al massimo 31 giorni) |
 | PUT | `/v1/settings/at-home` | `{"on": true}` o `{"on": false}` |
+| GET | `/v1/showers` | fasce ordinarie di oggi e domani in `windows` e modifiche attive in `changes` |
+| POST | `/v1/shower-changes/preview` | anteprima di un annullamento o spostamento senza scritture |
+| PUT | `/v1/shower-changes` | conferma con lo stesso corpo dell’anteprima o ripristina con `{"action":"restore","id":7}` usando l’identificativo della modifica |
 | POST | `/v1/extra-showers/preview` | anteprima senza scritture. Corpo con `count` (1 o 2) e `at` facoltativo, istante RFC 3339 entro le prossime 24 ore. Se omesso vale adesso |
 | PUT | `/v1/extra-showers` | stesso corpo dell’anteprima per confermare o sostituire. Con `{"count":0}` annulla anche se manca una decisione aggiornata |
 | POST | `/v1/heat-now` | accensione a mano per `manual_override_minutes` (in dry run vale per il serbatoio ombra) |
 
-La risposta per le docce extra riporta `count`, `target`, `created`, `start`,
+Per modificare una doccia, invia `start`, `end` e `remaining` della fascia scelta
+con `"action":"cancel"` oppure `"action":"postpone"` e `to` in RFC 3339.
+Il campo `remaining` conta le docce ordinarie ancora modificabili. Il campo
+`total` include anche le richieste temporanee all’inizio della fascia o adesso
+se la fascia è già iniziata. La risposta indica `before`, `after` e, per uno
+spostamento, `target` all’orario di arrivo e `ready_at` se stimabile.
+L’anteprima ha `id` zero. La conferma restituisce un `id` positivo e il
+ripristino restituisce `restored` con lo stesso identificativo. Se la fascia
+o la quantità è cambiata oppure la modifica è scaduta, aggiorna l’elenco
+dopo HTTP 409. Lo spostamento usa gli stessi controlli di fattibilità delle
+docce extra.
+
+La risposta per le docce extra riporta `count`, `target`, `total` (riserva
+effettiva all’inizio, incluse le modifiche), `created`, `start`,
 `end`, `ready_at`, `heating_minutes` ed `extra_eur`. Se `issue` è presente,
 `ready_at` è nullo e i campi di durata e costo vanno ignorati. I motivi
 `stale`, `timeout` e `capacity` impediscono la conferma (HTTP 422). Il motivo
@@ -443,7 +486,8 @@ acquacalda_api heat-now -X POST
   caldo), `stima incerta` (riserva da confermare), `fascia di risparmio` (nessuna doccia richiesta adesso).
 - **Motivi delle docce richieste**: `vacanza`, `notte`, `giorno` (fascia diurna),
   `allenamento` (fascia diurna allungata), `trasferta` (una persona via: una doccia),
-  `base`, `docce extra` (richiesta temporanea).
+  `base`, `docce extra` (richiesta temporanea), `riserva ridotta` (una o più
+  docce tolte dalla fascia), `doccia posticipata` (riserva aggiunta per due ore).
 
 ## Privacy
 
