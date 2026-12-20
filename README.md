@@ -128,6 +128,8 @@ e mostra solo le docce richieste finché la stima non torna attendibile.
   dal servizio. Le modifiche fatte con altri client non sono visibili nel menu.
 - **Gestisci docce** mostra le fasce di oggi e domani. Puoi posticipare o
   annullare una doccia programmata, ripristinarla oppure chiedere docce extra.
+- **Previsioni · 24 ore** mostra temperatura, riserva, accensioni e spesa
+  simulate a partire dalla stima corrente.
 - **Scalda adesso** avvia due ore di riscaldamento nella sola simulazione. La presa
   non riceve comandi.
 - **Apri all’accesso** è attivo per impostazione predefinita. Se macOS richiede
@@ -138,6 +140,36 @@ e mostra solo le docce richieste finché la stima non torna attendibile.
   scegli la tabella. Lo sfondo evidenzia i periodi senza docce richieste.
   La soglia richiesta può essere negativa se c’è ancora molto tempo per scaldare.
 - **Esci** chiude l’app. Il servizio continua a funzionare con gli ultimi eventi ricevuti.
+
+### Previsioni e confronto
+
+Apri **Previsioni · 24 ore** per vedere il programma confermato. La finestra
+indica la prima accensione prevista, il consumo e il costo delle prossime
+24 ore. I grafici condividono l’asse del tempo. Passa il puntatore per leggere
+i valori oppure scegli **Tabella** per vedere anche il motivo di ogni decisione.
+La previsione si aggiorna ogni cinque minuti mentre la finestra è aperta,
+alla conferma di un comando e dopo la sincronizzazione del calendario.
+
+La simulazione mantiene costante la temperatura dell’acqua in ingresso e assume
+che non ci siano altri prelievi. Una doccia programmata richiede una riserva.
+Il simulatore non sottrae acqua a quell’ora perché non conosce il momento
+e la quantità del prelievo. Il consumo previsto può quindi essere inferiore
+a quello che si misurerà. Se la decisione è vecchia o la riserva è incerta,
+l’app attende una nuova stima.
+
+Da **Gestisci docce**, prepara una richiesta extra, un annullamento o un
+posticipo e scegli **Confronta le prossime 24 ore** prima della conferma.
+Il confronto resta fermo all’istante indicato nella finestra. **Programma**
+e **Anteprima** partono dalla stessa stima. Il selettore permette di leggere
+la riserva e la tabella di ciascuno. La differenza di costo è la spesa
+dell’anteprima meno quella del programma durante queste 24 ore. Una modifica
+che termina più tardi viene mostrata solo fino alla fine del grafico.
+Il costo extra indicato nel menu copre invece il periodo fino alla scadenza
+della richiesta. Anticipare il riscaldamento può aumentare la spesa nelle
+prime ore lasciando invariato il totale della giornata.
+
+Il confronto è in sola lettura. Per applicare la modifica alla simulazione,
+riapri il menu e conferma. **Torna al programma** mostra la previsione aggiornata.
 
 ### Docce programmate
 
@@ -377,12 +409,25 @@ in ascolto sulla porta. Mantieni l’API su loopback.
 | GET | `/v1/report?from&to` | ricostruzione storica del dry run, senza parametri l’ultimo rapporto calcolato, un solo calcolo alla volta (503 se ce n’è già uno) |
 | PUT | `/v1/calendar` | `{"from","to","events":[{"title","start","end"}]}`: sostituisce gli eventi salvati nel periodo (al massimo 31 giorni) |
 | PUT | `/v1/settings/at-home` | `{"on": true}` o `{"on": false}` |
+| GET | `/v1/forecast` | previsione delle prossime 24 ore sul programma confermato, senza scritture |
 | GET | `/v1/showers` | fasce ordinarie di oggi e domani in `windows` e modifiche attive in `changes` |
 | POST | `/v1/shower-changes/preview` | anteprima di un annullamento o spostamento senza scritture |
 | PUT | `/v1/shower-changes` | conferma con lo stesso corpo dell’anteprima o ripristina con `{"action":"restore","id":7}` usando l’identificativo della modifica |
 | POST | `/v1/extra-showers/preview` | anteprima senza scritture. Corpo con `count` (1 o 2) e `at` facoltativo, istante RFC 3339 entro le prossime 24 ore. Se omesso vale adesso |
 | PUT | `/v1/extra-showers` | stesso corpo dell’anteprima per confermare o sostituire. Con `{"count":0}` annulla anche se manca una decisione aggiornata |
 | POST | `/v1/heat-now` | accensione a mano per `manual_override_minutes` (in dry run vale per il serbatoio ombra) |
+
+La previsione contiene `from`, `to` e `current`. Ogni scenario riporta
+`kwh`, `eur` e una serie `points` con `at`, `tank_c`, `showers`, `need`,
+`need_reason`, `on`, `reason` ed `eur` cumulati. Il valore nullo di `showers`
+indica disponibilità illimitata nel modello. I punti includono inizio e fine,
+le decisioni ogni cinque minuti e i cambi delle prenotazioni. Con
+`issue` uguale a `stale` o `uncertain` gli scenari sono assenti.
+
+Aggiungi `?forecast=24h` ai POST di anteprima di `extra-showers` e
+`shower-changes` per ricevere anche `forecast` con lo scenario `current` e
+l’alternativa `proposed` quando la richiesta è fattibile e la stima attendibile.
+La proposta extra sostituisce un’eventuale prenotazione solo nell’anteprima.
 
 Per modificare una doccia, invia `start`, `end` e `remaining` della fascia scelta
 con `"action":"cancel"` oppure `"action":"postpone"` e `to` in RFC 3339.

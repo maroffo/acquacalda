@@ -160,6 +160,14 @@ struct ShowerManager: View {
             Divider()
             if let plan {
                 details(plan)
+                if let data = plan.forecast, data.proposed != nil {
+                    let change = plan.to.map { "Posticipo a " + stamp($0) } ?? "Annullamento"
+                    ForecastButton(monitor: monitor, preview: data,
+                                   title: change + " · da " + extraInterval(plan.start, plan.end),
+                                   ends: plan.to?.addingTimeInterval(7200) ?? plan.end)
+                } else if plan.forecast?.issue != nil {
+                    Text("Confronto non disponibile con la stima attuale.").font(.callout)
+                }
             } else if let error = model.error {
                 Text(error)
             } else {

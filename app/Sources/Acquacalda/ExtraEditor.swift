@@ -66,6 +66,10 @@ struct ExtraEditor: View {
             Divider()
             if let plan {
                 details(plan)
+                if let data = plan.forecast, data.proposed != nil {
+                    ForecastButton(monitor: monitor, preview: data,
+                                   title: "+\(plan.count) extra · " + extraInterval(plan.start, plan.end), ends: plan.end)
+                }
             } else if model.failed {
                 Text("Anteprima non disponibile. Verifica servizio e orario.")
             } else {

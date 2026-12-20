@@ -12,6 +12,7 @@ final class Monitor {
     var extraEditor: ExtraEditorModel?
     let client = Client()
     let history = HistoryModel()
+    let forecast = ForecastModel()
     let calendar: CalendarBridge
     private let notifications = Notifications()
     private(set) var status: Status?
@@ -136,6 +137,7 @@ final class Monitor {
         Task {
             do {
                 feedback = try await action()
+                forecast.showCurrent()
                 try await Task.sleep(for: .seconds(1))
             } catch ClientError.http(409) {
                 feedback = "Il programma è cambiato. Riapri Gestisci docce."

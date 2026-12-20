@@ -102,6 +102,7 @@ func New(o Options) *Server {
 	}
 	s := &Server{o: o, mux: http.NewServeMux(), reportSlot: make(chan struct{}, 1)}
 	s.route("/v1/status", http.MethodGet, s.status)
+	s.route("/v1/forecast", http.MethodGet, s.forecast)
 	s.route("/v1/cycles", http.MethodGet, s.cycles)
 	s.route("/v1/series", http.MethodGet, s.series)
 	s.route("/v1/daily", http.MethodGet, s.daily)
@@ -647,6 +648,22 @@ func (s *Server) daily(w http.ResponseWriter, r *http.Request) {
 	}{from, to, result.Days, result.Approximate})
 }
 
+// forecast only reads the running estimate and the confirmed program.
+func (s *Server) forecast(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	state, err := s.o.Store.LatestEstimate(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	f, err := engine.Forecast24(ctx, s.deps(), s.o.Now().Truncate(time.Second), s.o.Cache.Current(), state, nil, nil)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, f)
+}
+
 // A PUT replaces the outstanding request. POST previews without writing.
 // Cancellation is always possible, even when the estimate is unavailable.
 func (s *Server) extraShowers(w http.ResponseWriter, r *http.Request) {
@@ -684,12 +701,21 @@ func (s *Server) extraShowers(w http.ResponseWriter, r *http.Request) {
 			s.internal(w, r, err)
 			return
 		}
-		plan, err = engine.PlanExtra(ctx, s.deps(), now, start, *body.Count, s.o.Cache.Current(), state)
+		dec := s.o.Cache.Current()
+		plan, err = engine.PlanExtra(ctx, s.deps(), now, start, *body.Count, dec, state)
 		if err != nil {
 			s.internal(w, r, err)
 			return
 		}
 		if preview {
+			if r.URL.Query().Get("forecast") == "24h" && plan.Issue == "" {
+				f, err := engine.Forecast24(ctx, s.deps(), now, dec, state, &plan.Extra, nil)
+				if err != nil {
+					s.internal(w, r, err)
+					return
+				}
+				plan.Forecast = &f
+			}
 			writeJSON(w, http.StatusOK, plan)
 			return
 		}

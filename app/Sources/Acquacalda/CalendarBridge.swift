@@ -38,6 +38,7 @@ final class CalendarBridge {
     private(set) var selected = ""
     private(set) var message = "Accesso al calendario…"
     private(set) var denied = false
+    private(set) var updates = 0
     private var running = false
     private var pending = false
 
@@ -120,6 +121,7 @@ final class CalendarBridge {
         }
         do {
             let count = try await client.push(CalendarUpdate(from: now, events: events))
+            updates += 1
             message = "Prossimi 30 giorni · \(count) eventi ricevuti alle " + now.formatted(date: .omitted, time: .shortened)
         } catch let error as ClientError where error.isAuthenticationFailure {
             message = "Accesso negato. Verifica il token API."

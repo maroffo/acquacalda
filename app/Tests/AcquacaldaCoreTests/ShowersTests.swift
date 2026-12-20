@@ -38,6 +38,7 @@ private let token = String(repeating: "b", count: 64)
     for move in [true, false] {
         for preview in [true, false] {
             let client = Client(token: { token }) { req in
+                #expect(req.url?.query == (preview ? "forecast=24h" : nil))
                 #expect(req.url?.path == (preview ? "/v1/shower-changes/preview" : "/v1/shower-changes"))
                 #expect(req.httpMethod == (preview ? "POST" : "PUT"))
                 let body = try #require(JSONSerialization.jsonObject(with: req.httpBody!) as? [String: Any])

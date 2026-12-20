@@ -29,6 +29,7 @@ public struct ShowerAgenda: Decodable, Sendable {
 }
 
 public struct ChangePlan: Decodable, Sendable {
+    public let forecast: Forecast?
     public let id, before, after, target: Int
     public let start, end: Date
     public let to, readyAt: Date?

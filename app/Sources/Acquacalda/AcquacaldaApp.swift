@@ -1,4 +1,4 @@
-// ABOUTME: Menu bar application with a single on-demand history window.
+// ABOUTME: Menu bar application with history and forecast windows.
 // ABOUTME: The label shows estimated temperature and distinguishes stale or insufficient supply.
 
 import AcquacaldaCore
@@ -24,6 +24,13 @@ struct AcquacaldaApp: App {
             .monospacedDigit()
         }
         .menuBarExtraStyle(.window)
+
+        Window("Previsioni di Acquacalda", id: "forecast") {
+            ForecastWindow(monitor: monitor, model: monitor.forecast)
+        }
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .defaultSize(width: 1000, height: 820)
 
         Window("Acquacalda", id: "history") {
             HistoryWindow(monitor: monitor, model: monitor.history)
@@ -72,6 +79,8 @@ private struct Controls: View {
                             .frame(maxWidth: .infinity)
                     }
                     .controlSize(.large)
+                    ForecastButton(monitor: monitor)
+                        .controlSize(.large)
                     Button(action: monitor.heat) {
                         Label("Scalda adesso · 2 ore", systemImage: "flame")
                             .frame(maxWidth: .infinity)
