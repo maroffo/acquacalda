@@ -46,3 +46,69 @@ func TestPhase3Feedback(t *testing.T) {
 		}
 	}
 }
+
+func TestPhase3Outage(t *testing.T) {
+	// Losing the service does not change the last relay state. Only the
+	// independent timer can restore power during this simulated outage.
+	const start, end = 45 * time.Minute, 5 * time.Hour
+	const timer = 2*time.Hour + 13*time.Minute
+	fault := trialOptions{downFrom: start, downUntil: end}
+	without := fault.run(t, followShadow, 3200)
+	fault.timer = timer
+	with := fault.run(t, followShadow, 3200)
+	if without.short != 5*time.Hour || with.short >= without.short {
+		t.Fatal("the outage must leave the relay off until the independent timer")
+	}
+	at := with.readings[0].At
+	for i, x := range with.readings {
+		elapsed := x.At.Sub(at)
+		if elapsed >= start && elapsed < end {
+			if without.readings[i].On || x.On != (elapsed >= timer) {
+				t.Fatalf("unexpected relay change during outage at %v", elapsed)
+			}
+		}
+	}
+	if with.resume == nil || !with.resume.Uncertain || with.resume.Stale {
+		t.Fatal("fresh reading after a gap must not immediately certify the reserve")
+	}
+	t.Logf("outage: shortage without timer %v, with independent timer %v", without.short, with.short)
+}
+
+func TestPhase3ProbeBias(t *testing.T) {
+	// A hypothetical measurement above the true mean can mask a shortage.
+	ideal := runTrial(t, idealProbe, 3200)
+	high := trialOptions{bias: 5}.run(t, idealProbe, 3200)
+	if high.short <= ideal.short || high.ready >= 2 {
+		t.Fatal("a positively biased probe should leave less than the requested reserve")
+	}
+	t.Logf("ideal: short %v, ready %.2f; biased: short %v, ready %.2f", ideal.short, ideal.ready, high.short, high.ready)
+}
+
+func TestPhase3SecondDraw(t *testing.T) {
+	// Try another draw after the ideal controller has had time to replenish.
+	later := trialOptions{secondWh: 3700}
+	blind := later.run(t, followShadow, 3200)
+	probe := later.run(t, idealProbe, 3200)
+	if blind.cold != 1 || probe.cold != 0 {
+		t.Fatalf("unsatisfied draws: blind=%d, probe=%d", blind.cold, probe.cold)
+	}
+}
+
+func TestPhase3StaleCannotOverrideTimer(t *testing.T) {
+	// Keep the evaluator running but remove meter samples. A stale OFF
+	// recommendation must not undo the external timer's recovery.
+	fault := trialOptions{
+		downFrom: 45 * time.Minute, downUntil: 5 * time.Hour,
+		timer: 2*time.Hour + 13*time.Minute, meterOnly: true,
+	}
+	x := fault.run(t, followShadow, 3200)
+	if x.staleChecks == 0 || x.resume == nil || x.resume.Stale || !x.resume.Uncertain {
+		t.Fatal("expected expired checks followed by a fresh but uncertain reading")
+	}
+	for _, reading := range x.readings {
+		elapsed := reading.At.Sub(x.readings[0].At)
+		if elapsed >= fault.timer && elapsed < fault.downUntil && !reading.On {
+			t.Fatal("stale decision overrode the timer")
+		}
+	}
+}

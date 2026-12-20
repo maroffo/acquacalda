@@ -21,7 +21,15 @@ const (
 	thermostatOnly trialMode = "thermostat"
 )
 
+type trialOptions struct {
+	meterOnly                  bool
+	downFrom, downUntil, timer time.Duration
+	bias, secondWh             float64
+}
+
 type trialResult struct {
+	staleChecks     int
+	resume          *Decision
 	mode            trialMode
 	readings        sampleTrace
 	short, unknown  time.Duration
@@ -33,6 +41,11 @@ type trialResult struct {
 // Start all trials at the same observed cutoff. A decision only affects the
 // next sample. The current estimator sees no samples from the future.
 func runTrial(t *testing.T, mode trialMode, drawWh float64) trialResult {
+	t.Helper()
+	return trialOptions{}.run(t, mode, drawWh)
+}
+
+func (opts trialOptions) run(t *testing.T, mode trialMode, drawWh float64) trialResult {
 	t.Helper()
 	r := newLiveReplay(t, liveTrace(0), 0.85)
 	anchor := r.full.Start
@@ -48,11 +61,23 @@ func runTrial(t *testing.T, mode trialMode, drawWh float64) trialResult {
 	result := trialResult{mode: mode}
 	for elapsed := time.Duration(0); elapsed < 6*time.Hour; elapsed += dt {
 		at := anchor.Add(elapsed)
-		if elapsed == time.Hour {
-			if drawWh > tk.UsableWh(temp, inlet) {
+		down := elapsed >= opts.downFrom && elapsed < opts.downUntil
+		restart := elapsed > 0 && elapsed == opts.downUntil
+		if opts.timer > 0 && elapsed == opts.timer {
+			enabled = true
+		}
+		var wh float64
+		switch elapsed {
+		case time.Hour:
+			wh = drawWh
+		case 2 * time.Hour:
+			wh = opts.secondWh
+		}
+		if wh > 0 {
+			if wh > tk.UsableWh(temp, inlet) {
 				result.cold++
 			}
-			temp = tk.Draw(temp, drawWh, inlet)
+			temp = tk.Draw(temp, wh, inlet)
 		}
 		calling = calling || temp <= tk.CutoffC-cfg.Tank.ThermostatBandK
 		x := store.Sample{At: at, On: enabled}
@@ -60,23 +85,31 @@ func runTrial(t *testing.T, mode trialMode, drawWh float64) trialResult {
 			x.PowerW = tk.HeaterW
 		}
 		prev := samples[len(samples)-1]
-		if elapsed > 0 {
+		if elapsed > 0 && !down {
 			samples = append(samples, x)
 		}
 		result.readings = append(result.readings, x)
-		changed := x.On != prev.On || x.PowerW != prev.PowerW
-		if changed || elapsed%PolicyStep == 0 {
+		changed := !down && (x.On != prev.On || x.PowerW != prev.PowerW)
+		if (!down || opts.meterOnly) && (restart || changed || elapsed%PolicyStep == 0) {
 			switch mode {
 			case followShadow, heatIfUnknown:
 				r.deps.Store = samples
-				decision, state = r.current(at, state)
+				prior := state
+				decision, state = r.current(at, prior)
+				if restart {
+					result.resume = decision
+				}
 				if decision.Stale {
-					t.Fatal("continuous synthetic trace marked stale")
+					if !down || state != prior {
+						t.Fatal("unexpected expiry or stale checkpoint update")
+					}
+					result.staleChecks++
+					break
 				}
 				enabled = decision.On || (mode == heatIfUnknown && decision.Uncertain)
 			case idealProbe:
 				enabled = policy.Decide(p, policy.State{
-					Now: at, TankC: temp, InletC: inlet, LastCutoff: lastCutoff, HeaterCommanded: enabled,
+					Now: at, TankC: temp + opts.bias, InletC: inlet, LastCutoff: lastCutoff, HeaterCommanded: enabled,
 				}).On
 			case thermostatOnly:
 				enabled = true
@@ -85,7 +118,7 @@ func runTrial(t *testing.T, mode trialMode, drawWh float64) trialResult {
 				result.changes++
 			}
 		}
-		if decision != nil && decision.Uncertain {
+		if down || (decision != nil && decision.Uncertain) {
 			result.unknown += dt
 		}
 		if tk.Showers(temp, inlet) < float64(p.Rules.BaseShowers) {
