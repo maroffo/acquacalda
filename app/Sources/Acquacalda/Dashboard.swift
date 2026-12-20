@@ -188,8 +188,18 @@ struct Dashboard: View {
     }
 }
 
-private struct AlignedPlot: ViewModifier {
-    let data: Snapshot
+protocol PlotRange {
+    var domain: ClosedRange<Date> { get }
+    var dates: [Date] { get }
+    var hourly: Bool { get }
+}
+
+extension Snapshot: PlotRange {
+    var hourly: Bool { span == .day }
+}
+
+struct AlignedPlot: ViewModifier {
+    let data: any PlotRange
     @Binding var hover: Date?
     let height: CGFloat
     var numeric = true
@@ -246,9 +256,9 @@ private struct AlignedPlot: ViewModifier {
                 .frame(height: height)
             GeometryReader { geo in
                 ForEach(data.dates, id: \.self) { date in
-                    let fraction = date.timeIntervalSince(data.series.from) / data.series.to.timeIntervalSince(data.series.from)
+                    let fraction = date.timeIntervalSince(data.domain.lowerBound) / data.domain.upperBound.timeIntervalSince(data.domain.lowerBound)
                     Group {
-                    if data.span == .day {
+                    if data.hourly {
                         Text(date, format: .dateTime.hour().minute())
                     } else {
                         Text(date, format: .dateTime.day().month(.abbreviated))
