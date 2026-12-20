@@ -1,0 +1,91 @@
+// ABOUTME: Exercises private schedule reads and reversible single-shower changes.
+// ABOUTME: Uses synthetic windows and verifies preview and failure have no side effects.
+
+package api
+
+import (
+	"encoding/json"
+	"testing"
+	"time"
+
+	"github.com/maroffo/acquacalda/internal/engine"
+)
+
+func TestManageShowers(t *testing.T) {
+	h := newHarness(t)
+	temp, inlet := 80.0, 15.0
+	h.cache.SetCurrent(&engine.Decision{At: h.now, TankC: &temp, InletC: &inlet})
+	const path = "/v1/shower-changes"
+	list := func() engine.Agenda { return decode[engine.Agenda](t, h.do("GET", "/v1/showers", "")) }
+	a := list()
+	if len(a.Windows) < 2 || len(a.Changes) != 0 {
+		t.Fatal("missing windows")
+	}
+	source := a.Windows[0]
+	dest := a.Windows[1].Start
+	if source.Remaining != 2 || !dest.After(source.End) {
+		t.Fatalf("bad windows: %+v", a.Windows)
+	}
+	request := func(action string, n int, to time.Time) string {
+		t.Helper()
+		x := changeRequest{Action: action, Start: source.Start, End: source.End, Remaining: n, To: to}
+		b, err := json.Marshal(x)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	for _, body := range []string{"{}", request("postpone", 2, time.Time{}), request("cancel", 2, dest), request("postpone", 2, source.Start), request("postpone", 2, h.now.Add(50*time.Hour)), `{"action":"restore","id":0}`} {
+		if got := h.do("PUT", path, body); got.status != 400 {
+			t.Fatalf("want 400 got %d", got.status)
+		}
+	}
+	body := request("postpone", 2, dest)
+	preview := decode[engine.ChangePlan](t, h.do("POST", path+"/preview", body))
+	if preview.Target != 3 || preview.After != 1 || len(list().Changes) != 0 || h.changed.Load() != 0 {
+		t.Fatalf("unexpected preview %+v", preview)
+	}
+	first := decode[engine.ChangePlan](t, h.do("PUT", path, body))
+	if first.ID <= 0 || list().Windows[0].Remaining != 1 || list().Windows[1].Total != 3 || h.changed.Load() != 1 {
+		t.Fatal("missing change")
+	}
+	if h.do("PUT", path, body).status != 409 {
+		t.Fatal("stale edit applied twice")
+	}
+	if h.do("PUT", path, request("postpone", 1, dest)).status != 422 || len(list().Changes) != 1 {
+		t.Fatal("impossible destination changed the source")
+	}
+	second := decode[engine.ChangePlan](t, h.do("PUT", path, request("cancel", 1, time.Time{})))
+	if second.After != 0 || list().Windows[0].Remaining != 0 || h.changed.Load() != 2 {
+		t.Fatal("cancel failed")
+	}
+	restore, _ := json.Marshal(changeRequest{Action: "restore", ID: first.ID})
+	if h.do("PUT", path, string(restore)).status != 200 || h.do("PUT", path, string(restore)).status != 409 {
+		t.Fatal("restore must apply exactly once")
+	}
+	a = list()
+	if len(a.Changes) != 1 || a.Windows[0].Remaining != 1 || a.Windows[1].Total != 2 {
+		t.Fatal("restore must undo both halves of only one change")
+	}
+	h.now = source.End
+	if len(list().Changes) != 0 {
+		t.Fatal("cancel did not expire")
+	}
+}
+
+func TestCurrentShowerWindow(t *testing.T) {
+	h := newHarness(t)
+	h.now = hm(18, 30)
+	a := decode[engine.Agenda](t, h.do("GET", "/v1/showers", ""))
+	x := a.Windows[0]
+	if x.Start.After(h.now) || !x.End.After(h.now) {
+		t.Fatal("no current window")
+	}
+	body, _ := json.Marshal(changeRequest{Action: "cancel", Start: x.Start, End: x.End, Remaining: x.Remaining})
+	decode[engine.ChangePlan](t, h.do("PUT", "/v1/shower-changes", string(body)))
+	h.now = h.now.Add(time.Minute)
+	next := decode[engine.Agenda](t, h.do("GET", "/v1/showers", ""))
+	if next.Windows[0].Remaining != x.Remaining-1 {
+		t.Fatal("current change missing")
+	}
+}

@@ -25,6 +25,7 @@ import (
 	"time"
 
 	"github.com/maroffo/acquacalda/internal/config"
+	"github.com/maroffo/acquacalda/internal/engine"
 	"github.com/maroffo/acquacalda/internal/meross"
 	"github.com/maroffo/acquacalda/internal/store"
 	"github.com/maroffo/acquacalda/internal/synth"
@@ -607,6 +608,44 @@ func TestDryRunExtraShowers(t *testing.T) {
 		}
 		rs.waitDecision(want, func(s statusView) bool { return s.Evaluation.Decision.NeedReason == want })
 	}
+	if err := rs.stop(); err != nil {
+		t.Fatal(err)
+	}
+	onlyReads(t, plug, 2)
+}
+
+func TestDryRunShowerChange(t *testing.T) {
+	plug := newFakePlug(t)
+	plug.idle.Store(true)
+	rs := startService(t, plug, history())
+	rs.waitDecision("initial decision", func(s statusView) bool { return s.Evaluation.Decision.NeedReason == "giorno" })
+	if code, _ := rs.call(http.MethodPut, "/v1/settings/at-home", `{"on":true}`); code != 200 {
+		t.Fatal("setup failed")
+	}
+	wait := func(reason string) {
+		rs.waitDecision(reason, func(s statusView) bool { return s.Evaluation.Decision.NeedReason == reason })
+	}
+	wait("base")
+	code, raw := rs.call(http.MethodGet, "/v1/showers", "")
+	var a engine.Agenda
+	if code != 200 || json.Unmarshal(raw, &a) != nil || len(a.Windows) == 0 {
+		t.Fatal("missing windows")
+	}
+	w := a.Windows[0]
+	req, err := json.Marshal(map[string]any{"action": "cancel", "start": w.Start, "end": w.End, "remaining": w.Remaining})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, raw = rs.call(http.MethodPut, "/v1/shower-changes", string(req))
+	var change engine.ChangePlan
+	if code != 200 || json.Unmarshal(raw, &change) != nil || change.ID <= 0 {
+		t.Fatalf("cancel failed %d", code)
+	}
+	wait("riserva ridotta")
+	if code, _ := rs.call(http.MethodPut, "/v1/shower-changes", fmt.Sprintf(`{"action":"restore","id":%d}`, change.ID)); code != 200 {
+		t.Fatal("restore failed")
+	}
+	wait("base")
 	if err := rs.stop(); err != nil {
 		t.Fatal(err)
 	}

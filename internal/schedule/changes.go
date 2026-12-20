@@ -3,7 +3,10 @@
 
 package schedule
 
-import "time"
+import (
+	"slices"
+	"time"
+)
 
 const PostponedDuration = 2 * time.Hour
 
@@ -100,12 +103,47 @@ func (in Inputs) NextBoundary(now time.Time) time.Time {
 	return next
 }
 
-// Peak checks a reservation over the full interval, including changes in the
-// ordinary floor and temporary reservations starting off the minute grid.
+// Edges includes exact event and home-switch times between wall-clock minutes.
+// Walking real minutes preserves both occurrences of a repeated local hour.
+func (r Rules) Edges(start, end time.Time, in Inputs) []time.Time {
+	edges := []time.Time{start, end}
+	add := func(t time.Time) {
+		if t.After(start) && t.Before(end) {
+			edges = append(edges, t.In(r.Loc()))
+		}
+	}
+	for _, iv := range in.AtHome {
+		add(iv.Start)
+		add(iv.End)
+	}
+	for _, ev := range in.Events {
+		add(ev.Start)
+		add(ev.End)
+	}
+	for _, change := range in.Changes {
+		add(change.Start)
+		add(change.End)
+	}
+	for t := start.Truncate(time.Minute).Add(time.Minute); t.Before(end); t = t.Add(time.Minute) {
+		local := t.In(r.Loc())
+		c := clockOf(local)
+		_, previous := local.Add(-time.Minute).Zone()
+		_, offset := local.Zone()
+		if previous != offset || (c.Minute == 0 && c.Hour%12 == 0) || c == r.Day.Start || c == r.Day.End || c == r.Night.Start || c == r.Night.End {
+			add(local)
+		}
+	}
+	slices.SortFunc(edges, time.Time.Compare)
+	return slices.CompactFunc(edges, time.Time.Equal)
+}
+
+// Peak checks the full interval, including off-grid changes of demand.
 func (r Rules) Peak(start, end, now time.Time, in Inputs) int {
-	peak := r.Planned(start, now, in).Showers
-	for at := start.Truncate(time.Minute).Add(time.Minute); at.Before(end); at = at.Add(time.Minute) {
-		peak = max(peak, r.Planned(at, now, in).Showers)
+	peak := 0
+	for _, at := range r.Edges(start, end, in) {
+		if at.Before(end) {
+			peak = max(peak, r.Planned(at, now, in).Showers)
+		}
 	}
 	in.Boundaries(now, func(at time.Time) {
 		if at.After(start) && at.Before(end) {

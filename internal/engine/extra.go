@@ -35,21 +35,11 @@ func PlanExtra(ctx context.Context, d Deps, now, start time.Time, count int, dec
 	x.Target = p.Rules.Floor(start, in).Showers + count
 	in.Extras = []schedule.Extra{x.Extra}
 	x.Total = p.Rules.Planned(start, now, in).Showers
-	if dec == nil || dec.Stale || dec.TankC == nil || dec.InletC == nil || now.Sub(dec.At) > 2*PolicyStep {
-		x.Issue = "stale"
+	saved, inlet, issue := projectionStart(p, in, now, start, x.End, dec, saved)
+	if issue != "" {
+		x.Issue = issue
 		return x, nil
 	}
-	inlet := *dec.InletC
-	if p.Tank.Showers(p.Tank.CutoffC, inlet) < float64(p.Rules.Peak(start, x.End, now, in)) {
-		x.Issue = "capacity"
-		return x, nil
-	}
-	if dec.Uncertain {
-		x.Issue = "uncertain"
-		return x, nil
-	}
-	saved.At, saved.TankC, saved.On = dec.At, *dec.TankC, dec.On
-	advance(&saved, p.Tank, now, dec.At.Add(PolicyStep))
 	window := x.Extra
 	window.Target = x.Total
 	planned := forecast(p, saved, inlet, in, manual, window)
@@ -99,4 +89,22 @@ func forecast(p policy.Params, state store.Estimate, inlet float64, in schedule.
 		result.wh += advance(&state, p.Tank, end, end)
 	}
 	return result
+}
+
+// projectionStart applies identical freshness and capacity checks to moved
+// and extra showers before simulating either request.
+func projectionStart(p policy.Params, in schedule.Inputs, now, start, end time.Time, dec *Decision, saved store.Estimate) (store.Estimate, float64, string) {
+	if dec == nil || dec.Stale || dec.TankC == nil || dec.InletC == nil || now.Sub(dec.At) > 2*PolicyStep {
+		return saved, 0, "stale"
+	}
+	inlet := *dec.InletC
+	if p.Tank.Showers(p.Tank.CutoffC, inlet) < float64(p.Rules.Peak(start, end, now, in)) {
+		return saved, inlet, "capacity"
+	}
+	if dec.Uncertain {
+		return saved, inlet, "uncertain"
+	}
+	saved.At, saved.TankC, saved.On = dec.At, *dec.TankC, dec.On
+	advance(&saved, p.Tank, now, dec.At.Add(PolicyStep))
+	return saved, inlet, ""
 }
