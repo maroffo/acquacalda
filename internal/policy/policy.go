@@ -79,7 +79,21 @@ const (
 // hysteresis. RequiredC, TargetC and Need are filled in whatever the reason.
 func Decide(p Params, s State) Decision {
 	need := p.Rules.Floor(s.Now, s.Inputs)
-	required := min(requiredC(p, s, need), p.Tank.CutoffC)
+	required := requiredC(p, s, need)
+	// Evaluate reservations at their exact deadline, separately from the
+	// ordinary floor scan whose upper bound excludes exceptional demand.
+	for _, x := range s.Inputs.Extras {
+		if !x.Known(s.Now) {
+			continue
+		}
+		if !s.Now.Before(x.Start) && x.Target > need.Showers {
+			need = schedule.Need{Showers: x.Target, Reason: "docce extra"}
+		}
+		lead := max(time.Duration(0), x.Start.Sub(s.Now)-p.PreheatMargin)
+		target := p.Tank.TempFor(float64(x.Target), s.InletC)
+		required = max(required, target-p.Tank.HeatRateKPerHour()*lead.Hours())
+	}
+	required = min(required, p.Tank.CutoffC)
 	d := Decision{
 		RequiredC: required,
 		TargetC:   min(required+p.HysteresisK, p.Tank.CutoffC),

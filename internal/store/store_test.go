@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/maroffo/acquacalda/internal/schedule"
 )
 
 var t0 = time.Unix(1_800_000_000, 0)
@@ -544,5 +546,30 @@ func TestEstimateSurvivesRestartAndRollsBackWithDecision(t *testing.T) {
 	var last float64
 	if err = s.db.QueryRow("SELECT count(*), min(tank_c) FROM decisions").Scan(&total, &last); err != nil || total != 2 || last != 58 {
 		t.Fatalf("decision rollback: %v %v %v", total, last, err)
+	}
+}
+
+func TestExtraHistory(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	x := schedule.Extra{Created: at(1), Start: at(30), End: at(150), Count: 1, Target: 3}
+	if err := s.SetExtra(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	y := schedule.Extra{Created: at(10), Start: at(10), End: at(130), Count: 2, Target: 4}
+	if err := s.SetExtra(ctx, y); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetExtra(ctx, schedule.Extra{Created: at(40)}); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ from, to, n int }{{0, 1, 0}, {1, 10, 1}, {5, 15, 2}, {10, 40, 1}, {40, 100, 0}} {
+		xs, err := s.Extras(ctx, at(tc.from), at(tc.to))
+		if err != nil || len(xs) != tc.n {
+			t.Fatalf("%+v: %v %v", tc, xs, err)
+		}
+		if tc.n == 2 && (!xs[0].Retired.Equal(at(10)) || !xs[1].Retired.Equal(at(40)) || !xs[0].Start.Equal(x.Start) || xs[1].Target != 4) {
+			t.Fatal("history lost")
+		}
 	}
 }

@@ -12,6 +12,7 @@ import (
 
 	"github.com/maroffo/acquacalda/internal/config"
 	"github.com/maroffo/acquacalda/internal/cycles"
+	"github.com/maroffo/acquacalda/internal/schedule"
 	"github.com/maroffo/acquacalda/internal/store"
 	"github.com/maroffo/acquacalda/internal/synth"
 )
@@ -190,4 +191,8 @@ func (r *liveReplay) observe() (visible, pending time.Duration) {
 		}
 	}
 	return visible, pending
+}
+
+func (sampleTrace) Extras(context.Context, time.Time, time.Time) ([]schedule.Extra, error) {
+	return nil, nil
 }

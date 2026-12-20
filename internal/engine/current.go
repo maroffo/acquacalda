@@ -96,6 +96,14 @@ func Current(ctx context.Context, d Deps, from, now time.Time, prior store.Estim
 	advance(&state, p.Tank, now, until)
 	rep := shadow.Report{FinalC: state.TankC, FinalOn: state.On && !now.After(until), LastCutoff: state.LastCutoff}
 	dec := decide(p, rep, now, now, stale, inlet, manual, sched)
+	for _, x := range sched.Extras {
+		if x.Known(now) {
+			dec.ExtraBoundary = x.End
+			if now.Before(x.Start) {
+				dec.ExtraBoundary = x.Start
+			}
+		}
+	}
 	dec.Uncertainty = uncertainty(a, state.MeterCutoff)
 	dec.Uncertain = dec.Uncertainty != ""
 	if dec.Uncertain && dec.Reason == policy.ReasonReady {
@@ -111,20 +119,24 @@ func Current(ctx context.Context, d Deps, from, now time.Time, prior store.Estim
 
 // advance applies a command up to its expiry, then only standing losses.
 // A physical cutoff never resets the simulated temperature.
-func advance(s *store.Estimate, tk tank.Params, end, until time.Time) {
+func advance(s *store.Estimate, tk tank.Params, end, until time.Time) float64 {
+	var wh float64
 	for s.At.Before(end) {
 		dt := min(SimulationStep, end.Sub(s.At))
 		power := 0.0
 		if s.On && s.At.Before(until) {
 			dt = min(dt, until.Sub(s.At))
 			power = tk.HeaterW
-			if tk.HeatWh(s.TankC, power, dt) < power*dt.Hours() {
+			heat := tk.HeatWh(s.TankC, power, dt)
+			wh += heat
+			if heat < power*dt.Hours() {
 				s.LastCutoff = s.At.Add(dt)
 			}
 		}
 		s.TankC = tk.Step(s.TankC, power, dt)
 		s.At = s.At.Add(dt)
 	}
+	return wh
 }
 
 // An idle reading after the relay was off cannot rule out a hidden draw.

@@ -22,6 +22,7 @@ import (
 	"github.com/maroffo/acquacalda/internal/config"
 	"github.com/maroffo/acquacalda/internal/cycles"
 	"github.com/maroffo/acquacalda/internal/engine"
+	"github.com/maroffo/acquacalda/internal/schedule"
 	"github.com/maroffo/acquacalda/internal/store"
 	"github.com/maroffo/acquacalda/internal/synth"
 	"github.com/maroffo/acquacalda/internal/termometri"
@@ -759,7 +760,7 @@ func TestBearerRequiredBeforeDispatch(t *testing.T) {
 	h := newHarness(t)
 	for _, route := range []struct{ method, path string }{
 		{"GET", "status"}, {"GET", "cycles"}, {"GET", "series"}, {"GET", "daily"}, {"GET", "report"},
-		{"PUT", "calendar"}, {"PUT", "settings/at-home"}, {"POST", "heat-now"},
+		{"PUT", "calendar"}, {"PUT", "settings/at-home"}, {"POST", "heat-now"}, {"PUT", "extra-showers"}, {"POST", "extra-showers/preview"},
 	} {
 		for _, headers := range [][]string{
 			nil, {"Bearer "}, {"Bearer " + strings.Repeat("b", 64)}, {"Basic " + testToken},
@@ -783,5 +784,46 @@ func TestBearerRequiredBeforeDispatch(t *testing.T) {
 	h.srv.o.Token = ""
 	if h.do("GET", "/v1/status", "").status != http.StatusUnauthorized {
 		t.Fatal("server without credentials must fail closed")
+	}
+}
+
+func TestExtraShowersAPI(t *testing.T) {
+	h := newHarness(t)
+	temp, inlet := 70.0, 15.0
+	h.cache.SetCurrent(&engine.Decision{At: h.now, TankC: &temp, InletC: &inlet})
+	const path = "/v1/extra-showers"
+	const one = `{"count":1}`
+	for _, body := range []string{`{}`, `{"count":3}`, `{"count":-1}`, `{"count":0,"at":"invalid"}`, `{"count":1,"ignore":0}`,
+		`{"count":1,"at":"` + h.now.Add(-time.Minute).Format(time.RFC3339) + `"}`,
+		`{"count":2,"at":"` + h.now.Add(25*time.Hour).Format(time.RFC3339) + `"}`} {
+		if r := h.do("PUT", path, body); r.status != 400 {
+			t.Fatalf("expected 400, got %d", r.status)
+		}
+	}
+	status := func() *schedule.Extra { return decode[Status](t, h.do("GET", "/v1/status", "")).Extra }
+	p := decode[engine.ExtraPlan](t, h.do("POST", path+"/preview", one))
+	if p.Target != 1 || p.Count != 1 || p.ReadyAt == nil || !p.ReadyAt.Equal(h.now) || status() != nil || h.changed.Load() != 0 {
+		t.Fatalf("low-need preview: %+v", p)
+	}
+	at := h.now.Add(5 * time.Hour)
+	body := `{"count":1,"at":"` + at.Format(time.RFC3339) + `"}`
+	p = decode[engine.ExtraPlan](t, h.do("PUT", path, body))
+	if p.Target != 3 || !p.Start.Equal(at) || !p.End.Equal(at.Add(2*time.Hour)) || status() == nil || h.changed.Load() != 1 {
+		t.Fatalf("scheduled: %+v", p)
+	}
+	if r := h.do("PUT", path, strings.Replace(body, "count\":1", "count\":2", 1)); r.status != 422 || status().Count != 1 {
+		t.Fatal("impossible replacement must leave reservation intact")
+	}
+	h.cache.SetCurrent(nil)
+	if r := h.do("PUT", path, `{"count":0}`); r.status != 200 || status() != nil || h.changed.Load() != 2 {
+		t.Fatal("cancel without current estimate")
+	}
+	h.cache.SetCurrent(&engine.Decision{At: h.now, TankC: &temp, InletC: &inlet})
+	if r := h.do("PUT", path, one); r.status != 200 {
+		t.Fatal("immediate request")
+	}
+	h.now = h.now.Add(2 * time.Hour)
+	if status() != nil {
+		t.Fatal("expired reservation")
 	}
 }

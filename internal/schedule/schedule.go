@@ -75,8 +75,24 @@ type Rules struct {
 	People           []string // an event titled "<Person> a <place>" means that person is away
 }
 
+// Extra reserves a total number of showers for a single time window.
+// Created and Retired control what a replay knew at the time of each decision.
+type Extra struct {
+	Created time.Time `json:"created"`
+	Start   time.Time `json:"start"`
+	End     time.Time `json:"end"`
+	Retired time.Time `json:"-"`
+	Count   int       `json:"count"`
+	Target  int       `json:"target"`
+}
+
+func (x Extra) Known(at time.Time) bool {
+	return !at.Before(x.Created) && at.Before(x.End) && (x.Retired.IsZero() || at.Before(x.Retired))
+}
+
 // Inputs are the facts that change over time: calendar events and the at-home switch.
 type Inputs struct {
+	Extras []Extra
 	Events []Event
 	AtHome []Interval // periods with the at-home switch on
 }

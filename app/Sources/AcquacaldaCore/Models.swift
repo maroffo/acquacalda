@@ -6,6 +6,7 @@ import Foundation
 public struct Status: Decodable, Sendable {
     public let mode: String
     public let now: Date
+    public let extra: ExtraReservation?
     public let evaluation: Evaluation?
     public let plug: Plug?
     public let today: Energy
@@ -76,5 +77,22 @@ extension Decision {
         if stale { return .stale }
         if isUncertain { return .uncertain }
         return isShort ? .shortage : .normal
+    }
+}
+
+public struct ExtraReservation: Decodable, Sendable {
+    public let start, end: Date
+    public let count, target: Int
+}
+
+public struct ExtraPlan: Decodable, Sendable {
+    public let start, end: Date
+    public let count, target, heatingMinutes: Int
+    public let extraEur: Double
+    public let readyAt: Date?
+    public let issue: String?
+
+    public var canReserve: Bool {
+        issue == "uncertain" || (issue == nil && readyAt != nil)
     }
 }

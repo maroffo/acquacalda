@@ -50,6 +50,7 @@ type Store interface {
 	Samples(ctx context.Context, from, to time.Time) ([]store.Sample, error)
 	Events(ctx context.Context, from, to time.Time) ([]store.Event, error)
 	AtHomeIntervals(ctx context.Context, from, to time.Time) ([]store.Interval, error)
+	Extras(ctx context.Context, from, to time.Time) ([]schedule.Extra, error)
 	Overrides(ctx context.Context, from, to time.Time) ([]store.Override, error)
 }
 
@@ -208,19 +209,20 @@ type Point struct {
 // means the samples stopped long before At: the shadow tank was then cooled from the last
 // sample to At with the heater off, and the decision must not be stored or acted upon.
 type Decision struct {
-	Uncertain   bool      `json:"uncertain"`
-	Uncertainty string    `json:"uncertainty,omitempty"`
-	At          time.Time `json:"at"`
-	On          bool      `json:"on"`
-	Reason      string    `json:"reason"`
-	Stale       bool      `json:"stale"`
-	TankC       *float64  `json:"tank_c"`
-	InletC      *float64  `json:"inlet_c"`
-	Showers     *float64  `json:"showers"` // showers the shadow tank holds; nil when unbounded
-	Need        int       `json:"need"`
-	NeedReason  string    `json:"need_reason"`
-	RequiredC   *float64  `json:"required_c"`
-	TargetC     *float64  `json:"target_c"`
+	ExtraBoundary time.Time `json:"-"` // next reservation start or expiry
+	Uncertain     bool      `json:"uncertain"`
+	Uncertainty   string    `json:"uncertainty,omitempty"`
+	At            time.Time `json:"at"`
+	On            bool      `json:"on"`
+	Reason        string    `json:"reason"`
+	Stale         bool      `json:"stale"`
+	TankC         *float64  `json:"tank_c"`
+	InletC        *float64  `json:"inlet_c"`
+	Showers       *float64  `json:"showers"` // showers the shadow tank holds; nil when unbounded
+	Need          int       `json:"need"`
+	NeedReason    string    `json:"need_reason"`
+	RequiredC     *float64  `json:"required_c"`
+	TargetC       *float64  `json:"target_c"`
 }
 
 // Params maps the configuration to the policy parameters, with the schedule on loc's wall
@@ -601,7 +603,12 @@ func (d Deps) inputs(ctx context.Context, from, to time.Time) (schedule.Inputs, 
 	if err != nil {
 		return schedule.Inputs{}, nil, fmt.Errorf("engine: %w", err)
 	}
+	extras, err := d.Store.Extras(ctx, from, to)
+	if err != nil {
+		return schedule.Inputs{}, nil, fmt.Errorf("engine: %w", err)
+	}
 	in := schedule.Inputs{
+		Extras: extras,
 		Events: make([]schedule.Event, len(events)),
 		AtHome: make([]schedule.Interval, len(atHome)),
 	}

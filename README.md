@@ -126,6 +126,8 @@ e mostra solo le docce richieste finché la stima non torna attendibile.
 
 - **A casa** sospende la fascia diurna. L’app ricorda l’ultimo valore confermato
   dal servizio. Le modifiche fatte con altri client non sono visibili nel menu.
+- **Docce extra** permette di chiedere una o due docce in più subito o a un
+  orario nelle prossime 24 ore. Mostra una stima prima della conferma.
 - **Scalda adesso** avvia due ore di riscaldamento nella sola simulazione. La presa
   non riceve comandi.
 - **Apri all’accesso** è attivo per impostazione predefinita. Se macOS richiede
@@ -136,6 +138,30 @@ e mostra solo le docce richieste finché la stima non torna attendibile.
   scegli la tabella. Lo sfondo evidenzia i periodi senza docce richieste.
   La soglia richiesta può essere negativa se c’è ancora molto tempo per scaldare.
 - **Esci** chiude l’app. Il servizio continua a funzionare con gli ultimi eventi ricevuti.
+
+### Docce extra
+
+Scegli **+1 doccia** o **+2 docce**, quindi **Subito** o **Per le…**. Il totale
+si calcola sommando le docce extra alla riserva prevista per l’ora scelta.
+Per esempio, una doccia extra porta la riserva da due a tre oppure da zero a una
+in fascia di risparmio. Se più tardi il programma normale richiede una riserva
+maggiore, prevale quella. Il servizio può anticipare il riscaldamento simulato
+per raggiungere il totale in tempo.
+
+**Conferma** salva un’unica richiesta che dura due ore dall’orario scelto.
+**Sostituisci** la ricalcola e sostituisce quella precedente. **Annulla extra**
+ripristina subito il programma ordinario. La richiesta sopravvive ai riavvii.
+L’orario di scadenza resta fisso anche se la riserva è pronta in ritardo.
+La funzione è indipendente da **Scalda adesso**. Entrambe agiscono solo in dry run.
+
+I minuti indicano il tempo di riscaldamento fino alla disponibilità prevista.
+Il costo extra riguarda invece tutto il periodo da ora alla scadenza. È la
+differenza positiva rispetto al programma senza prenotazione, assumendo che
+la temperatura di ingresso resti costante e che non ci siano altri prelievi.
+L’app segnala eventuali ritardi. Se il serbatoio non basta o la riserva non
+sarebbe pronta prima della scadenza, non permette di confermare. Con una
+decisione vecchia occorre attendere una nuova stima. Con riserva incerta
+si può prenotare senza una previsione di tempo o costo.
 
 ### Calendario e avvisi
 
@@ -317,14 +343,23 @@ in ascolto sulla porta. Mantieni l’API su loopback.
 
 | Metodo | Percorso | Contenuto |
 |---|---|---|
-| GET | `/v1/status` | modalità, ultimo campione della presa, decisione corrente in `evaluation.decision` (temperatura simulata, docce stimate e richieste, motivo, `stale`, `uncertain` e, se presente, `uncertainty`), kWh ed euro di oggi |
+| GET | `/v1/status` | modalità, ultimo campione della presa, decisione corrente in `evaluation.decision` (temperatura simulata, docce stimate e richieste, motivo, `stale`, `uncertain` e, se presente, `uncertainty`), eventuale prenotazione in `extra`, kWh ed euro di oggi |
 | GET | `/v1/cycles?from&to` | cicli con inizio, fine, durata, kWh, euro, pausa prima, prelievo stimato |
 | GET | `/v1/series?from&to&step` | per ogni passo (`step` come `5m` o `1h`): potenza media, temperatura esterna, nuvole, pioggia, temperatura e presa del serbatoio ombra, soglia richiesta (`required_c`), docce richieste (`need`) e motivo (`need_reason`) |
 | GET | `/v1/daily?from&to` | `days` con una riga per giorno locale (`day`, mezzanotte RFC 3339), `real_kwh`, `real_eur`, `shadow_kwh`, `shadow_eur`, `baseline_kwh`, `saved_kwh`, `saved_eur`. Valori assenti a `null`. Il campo `approximate` segnala lacune nella simulazione. Condivide il limite di un calcolo alla volta con `report` |
 | GET | `/v1/report?from&to` | ricostruzione storica del dry run, senza parametri l’ultimo rapporto calcolato, un solo calcolo alla volta (503 se ce n’è già uno) |
 | PUT | `/v1/calendar` | `{"from","to","events":[{"title","start","end"}]}`: sostituisce gli eventi salvati nel periodo (al massimo 31 giorni) |
 | PUT | `/v1/settings/at-home` | `{"on": true}` o `{"on": false}` |
+| POST | `/v1/extra-showers/preview` | anteprima senza scritture. Corpo con `count` (1 o 2) e `at` facoltativo, istante RFC 3339 entro le prossime 24 ore. Se omesso vale adesso |
+| PUT | `/v1/extra-showers` | stesso corpo dell’anteprima per confermare o sostituire. Con `{"count":0}` annulla anche se manca una decisione aggiornata |
 | POST | `/v1/heat-now` | accensione a mano per `manual_override_minutes` (in dry run vale per il serbatoio ombra) |
+
+La risposta per le docce extra riporta `count`, `target`, `created`, `start`,
+`end`, `ready_at`, `heating_minutes` ed `extra_eur`. Se `issue` è presente,
+`ready_at` è nullo e i campi di durata e costo vanno ignorati. I motivi
+`stale`, `timeout` e `capacity` impediscono la conferma (HTTP 422). Il motivo
+`uncertain` consente di salvare la richiesta. L’annullamento restituisce
+`{"count":0}`.
 
 Gli orari sono RFC 3339, per esempio `2026-12-19T07:00:00Z`. Nella query un fuso orario
 con il `+` va scritto `%2B` (un `+` non codificato vale uno spazio), per esempio
@@ -349,6 +384,7 @@ acquacalda_api() {
 acquacalda_api status
 acquacalda_api 'cycles?from=2026-12-18T07:00:00Z&to=2026-12-19T07:00:00Z'
 acquacalda_api report -G --data-urlencode from=2026-12-18T00:00:00+01:00 --data-urlencode to=2026-12-19T00:00:00+01:00
+acquacalda_api extra-showers/preview -X POST -H 'Content-Type: application/json' -d '{"count":1}'
 acquacalda_api settings/at-home -X PUT -d '{"on": true}'
 acquacalda_api heat-now -X POST
 ```
@@ -407,7 +443,7 @@ acquacalda_api heat-now -X POST
   caldo), `stima incerta` (riserva da confermare), `fascia di risparmio` (nessuna doccia richiesta adesso).
 - **Motivi delle docce richieste**: `vacanza`, `notte`, `giorno` (fascia diurna),
   `allenamento` (fascia diurna allungata), `trasferta` (una persona via: una doccia),
-  `base`.
+  `base`, `docce extra` (richiesta temporanea).
 
 ## Privacy
 

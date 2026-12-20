@@ -8,6 +8,7 @@ import ServiceManagement
 
 @MainActor @Observable
 final class Monitor {
+    var extraEditor: ExtraEditorModel?
     let client = Client()
     let history = HistoryModel()
     let calendar: CalendarBridge
@@ -89,6 +90,20 @@ final class Monitor {
         }
     }
 
+    func reserveExtra(_ count: Int, at: Date?) {
+        command {
+            let plan = try await self.client.extraShowers(count: count, at: at, preview: false)
+            return plan.issue == "uncertain" ? "Richiesta salvata. Riserva da confermare." : "Richiesta salvata."
+        }
+    }
+
+    func cancelExtra() {
+        command {
+            try await self.client.cancelExtra()
+            return "Richiesta extra annullata."
+        }
+    }
+
     func heat() {
         command {
             let end = try await self.client.heatNow()
@@ -104,6 +119,8 @@ final class Monitor {
             do {
                 feedback = try await action()
                 try await Task.sleep(for: .seconds(1))
+            } catch ClientError.http(422) {
+                feedback = "Stima cambiata. Verifica di nuovo le docce extra."
             } catch {
                 feedback = "Comando non confermato. Verifica il servizio."
             }
