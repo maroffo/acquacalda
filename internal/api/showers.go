@@ -74,7 +74,8 @@ func (s *Server) changeShower(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	x, err := engine.PlanChange(ctx, s.deps(), c, req.Remaining, s.o.Cache.Current(), state)
+	dec := s.o.Cache.Current()
+	x, err := engine.PlanChange(ctx, s.deps(), c, req.Remaining, dec, state)
 	if errors.Is(err, engine.ErrScheduleChanged) {
 		writeError(w, http.StatusConflict, err.Error())
 		return
@@ -82,6 +83,14 @@ func (s *Server) changeShower(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.internal(w, r, err)
 		return
+	}
+	if preview && r.URL.Query().Get("forecast") == "24h" && x.Issue == "" {
+		f, err := engine.Forecast24(ctx, s.deps(), now, dec, state, nil, &c)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		x.Forecast = &f
 	}
 	if !preview {
 		if x.Issue != "" && x.Issue != "uncertain" {
