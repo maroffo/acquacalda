@@ -21,6 +21,11 @@ raccoglie i dati e calcola le decisioni senza comandare la presa. Un serbatoio
 “ombra” simulato mostra cosa sarebbe successo. Il comando reale
 della presa arriverà solo dopo aver valutato i risultati del dry run.
 
+La [preparazione della fase 3](quality_reports/plans/active/2026-12-20_acquacalda-fase-3.md)
+confronta una presa virtuale con una sonda ideale e simula guasti e riavvii.
+Per ripetere le prove senza accedere all’impianto esegui
+`go test -count=1 -v ./internal/engine -run '^TestPhase3'`.
+
 ## Requisiti
 
 - macOS e Go 1.27.5 o successivo; per `make check` anche golangci-lint 2, per `make vuln`
