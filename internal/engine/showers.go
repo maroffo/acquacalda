@@ -25,6 +25,7 @@ type Agenda struct {
 }
 
 type ChangePlan struct {
+	Forecast *Forecast `json:"forecast,omitempty"`
 	schedule.Change
 	Before  int        `json:"before"`
 	After   int        `json:"after"`

@@ -15,6 +15,7 @@ import (
 )
 
 type ExtraPlan struct {
+	Forecast *Forecast `json:"forecast,omitempty"`
 	schedule.Extra
 	Total          int        `json:"total"`
 	ReadyAt        *time.Time `json:"ready_at"`
@@ -63,27 +64,41 @@ type projection struct {
 // No future draws or weather are assumed. Sample readiness each minute and
 // re-evaluate at the regular cadence and at the requested time.
 func forecast(p policy.Params, state store.Estimate, inlet float64, in schedule.Inputs, manual []schedule.Interval, x schedule.Extra) projection {
+	return simulate(p, state, inlet, in, manual, x.End, &x, nil)
+}
+
+// An optional observer samples decisions and cumulative energy. A terminal
+// sample closes the plotted interval without charging an extra heating step.
+func simulate(p policy.Params, state store.Estimate, inlet float64, in schedule.Inputs, manual []schedule.Interval,
+	until time.Time, x *schedule.Extra, observe func(*Decision, float64)) projection {
 	var result projection
 	var next time.Time
-	for state.At.Before(x.End) {
+	for state.At.Before(until) || (observe != nil && state.At.Equal(until)) {
 		t := state.At
-		if result.ready == nil && !t.Before(x.Start) && p.Tank.Showers(state.TankC, inlet) >= float64(x.Target) {
+		if x != nil && result.ready == nil && !t.Before(x.Start) && p.Tank.Showers(state.TankC, inlet) >= float64(x.Target) {
 			result.ready = &t
 			result.untilReadyWh = result.wh
 		}
-		if !t.Before(next) || t.Equal(x.Start) {
+		if !t.Before(next) || (x != nil && t.Equal(x.Start)) || t.Equal(until) {
 			rep := shadow.Report{FinalC: state.TankC, FinalOn: state.On, LastCutoff: state.LastCutoff}
-			state.On = decide(p, rep, t, t, false, func(time.Time) float64 { return inlet }, manual, in).On
+			decision := decide(p, rep, t, t, false, func(time.Time) float64 { return inlet }, manual, in)
+			state.On = decision.On
+			if observe != nil {
+				observe(decision, result.wh)
+			}
+			if t.Equal(until) {
+				break
+			}
 			next = t.Add(PolicyStep)
 			if boundary := in.NextBoundary(t); !boundary.IsZero() && boundary.Before(next) {
 				next = boundary
 			}
 		}
-		end := t.Add(min(SimulationStep, x.End.Sub(t)))
+		end := t.Add(min(SimulationStep, until.Sub(t)))
 		if next.Before(end) {
 			end = next
 		}
-		if t.Before(x.Start) && x.Start.Before(end) {
+		if x != nil && t.Before(x.Start) && x.Start.Before(end) {
 			end = x.Start
 		}
 		result.wh += advance(&state, p.Tank, end, end)
@@ -94,7 +109,7 @@ func forecast(p policy.Params, state store.Estimate, inlet float64, in schedule.
 // projectionStart applies identical freshness and capacity checks to moved
 // and extra showers before simulating either request.
 func projectionStart(p policy.Params, in schedule.Inputs, now, start, end time.Time, dec *Decision, saved store.Estimate) (store.Estimate, float64, string) {
-	if dec == nil || dec.Stale || dec.TankC == nil || dec.InletC == nil || now.Sub(dec.At) > 2*PolicyStep {
+	if !freshEstimate(now, dec) {
 		return saved, 0, "stale"
 	}
 	inlet := *dec.InletC
@@ -104,7 +119,5 @@ func projectionStart(p policy.Params, in schedule.Inputs, now, start, end time.T
 	if dec.Uncertain {
 		return saved, inlet, "uncertain"
 	}
-	saved.At, saved.TankC, saved.On = dec.At, *dec.TankC, dec.On
-	advance(&saved, p.Tank, now, dec.At.Add(PolicyStep))
-	return saved, inlet, ""
+	return projectedState(p, now, dec, saved), inlet, ""
 }
