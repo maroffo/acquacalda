@@ -55,7 +55,9 @@ private struct Controls: View {
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.secondary.opacity(0.13), in: Capsule())
             }
-            if let editor = monitor.extraEditor {
+            if let day = monitor.homeEditor {
+                HomeEditor(monitor: monitor, day: day)
+            } else if let editor = monitor.extraEditor {
                 ExtraEditor(monitor: monitor, model: editor) { monitor.extraEditor = nil }
             } else if let manager = monitor.showerManager {
                 ShowerManager(monitor: monitor, model: manager)
@@ -63,7 +65,24 @@ private struct Controls: View {
                 summary
                 Divider()
                 Group {
-                    Toggle("A casa", isOn: Binding(get: { monitor.atHome }, set: monitor.changeHome))
+                    if let home = monitor.status?.atHome {
+                        HStack {
+                            Toggle("A casa", isOn: Binding(get: { home.on }, set: { monitor.changeHome($0) }))
+                            Spacer()
+                            Button {
+                                monitor.editHome()
+                            } label: {
+                                if let last = home.lastDay() {
+                                    Text("Fino al \(last, format: .dateTime.day().month(.abbreviated).year())")
+                                } else {
+                                    Label("Fino al…", systemImage: "calendar")
+                                }
+                            }
+                            .help("Scegli l’ultimo giorno di A casa")
+                        }
+                    } else if monitor.status != nil {
+                        Text("Aggiorna il servizio per usare A casa.").font(.callout)
+                    }
                     if let x = monitor.status?.extra {
                         HStack {
                             Text(x.count == 1 ? "+1 doccia extra" : "+\(x.count) docce extra").bold()
@@ -156,6 +175,37 @@ private struct Controls: View {
                 .font(.callout).fixedSize(horizontal: false, vertical: true)
         } else {
             Text(monitor.offline ? "Servizio non raggiungibile" : "Connessione in corso…")
+        }
+    }
+}
+
+private struct HomeEditor: View {
+    let monitor: Monitor
+    let day: Date
+
+    var body: some View {
+        let start = Calendar.current.startOfDay(for: Date())
+        let unavailable = monitor.busy || monitor.status?.mode != "dry-run" || monitor.status?.atHome == nil
+        Text("A casa fino al…").font(.title2.bold())
+        Text("Scegli l’ultimo giorno incluso. La fascia di risparmio diurna riprenderà dal giorno successivo.")
+            .font(.callout).fixedSize(horizontal: false, vertical: true)
+        DatePicker("Ultimo giorno incluso", selection: Binding(get: { day }, set: { monitor.homeEditor = $0 }),
+                   in: start..., displayedComponents: .date)
+            .datePickerStyle(.graphical)
+            .labelsHidden()
+            .frame(maxWidth: .infinity)
+            .disabled(unavailable)
+        if let feedback = monitor.feedback { Text(feedback).font(.callout) }
+        if monitor.status?.atHome?.through != nil {
+            Button("Mantieni A casa senza scadenza") { monitor.changeHome(true) }
+                .disabled(unavailable)
+        }
+        HStack {
+            Button("Indietro") { monitor.homeEditor = nil }.disabled(monitor.busy)
+            Spacer()
+            Button("Conferma") { monitor.changeHome(true, through: day) }
+                .buttonStyle(.borderedProminent)
+                .disabled(unavailable || day < start)
         }
     }
 }

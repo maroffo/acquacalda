@@ -1,5 +1,5 @@
 // ABOUTME: Main actor state shared by the status item, popover and chart window.
-// ABOUTME: Serializes user commands and remembers only confirmed changes to the home setting.
+// ABOUTME: Serializes user commands and refreshes the confirmed schedule after each change.
 
 import AcquacaldaCore
 import Foundation
@@ -19,7 +19,7 @@ final class Monitor {
     private(set) var offline = false
     private(set) var authenticationFailed = false
     private(set) var busy = false
-    private(set) var atHome = UserDefaults.standard.bool(forKey: "atHome")
+    var homeEditor: Date?
     private(set) var login = false
     private(set) var loginNote: String?
     private(set) var feedback: String?
@@ -83,12 +83,18 @@ final class Monitor {
         await notifications.observe(online: !offline, decision: decision)
     }
 
-    func changeHome(_ enabled: Bool) {
+    func editHome() {
+        feedback = nil
+        homeEditor = status?.atHome?.lastDay() ?? Date()
+    }
+
+    func changeHome(_ enabled: Bool, through day: Date? = nil) {
         command {
-            try await self.client.setAtHome(enabled)
-            self.atHome = enabled
-            UserDefaults.standard.set(enabled, forKey: "atHome")
-            return enabled ? "Fascia diurna disattivata." : "Fascia diurna ripristinata."
+            try await self.client.setAtHome(HomeSetting(on: enabled, through: day))
+            self.homeEditor = nil
+            self.history.reload += 1
+            if !enabled { return "Programma ordinario ripristinato." }
+            return day == nil ? "A casa senza scadenza." : "Scadenza salvata."
         }
     }
 

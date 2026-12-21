@@ -98,9 +98,13 @@ public struct Client: Sendable {
     }
 
     public func setAtHome(_ on: Bool) async throws {
-        struct Home: Codable { let on: Bool }
-        let reply: Home = try await request("settings/at-home", method: "PUT", body: JSONEncoder().encode(Home(on: on)))
-        guard reply.on == on else { throw ClientError.invalidReply }
+        try await setAtHome(HomeSetting(on: on))
+    }
+
+    public func setAtHome(_ setting: HomeSetting) async throws {
+        let reply: HomeSetting = try await request("settings/at-home", method: "PUT",
+                                                   body: JSONEncoder().encode(setting))
+        guard reply == setting else { throw ClientError.invalidReply }
     }
 
     public func extraShowers(count: Int, at: Date?, preview: Bool) async throws -> ExtraPlan {
