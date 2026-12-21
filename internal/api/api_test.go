@@ -828,3 +828,82 @@ func TestExtraShowersAPI(t *testing.T) {
 		t.Fatal("expired reservation")
 	}
 }
+
+func TestAtHomeThrough(t *testing.T) {
+	h := newHarness(t)
+	const path = "/v1/settings/at-home"
+	type setting struct {
+		On      bool   `json:"on"`
+		Through string `json:"through"`
+	}
+	status := func() setting {
+		t.Helper()
+		s := decode[struct {
+			Home *setting `json:"at_home"`
+		}](t, h.do("GET", "/v1/status", ""))
+		if s.Home == nil {
+			t.Fatal("missing at_home")
+		}
+		return *s.Home
+	}
+	put := func(body string, want setting) {
+		t.Helper()
+		r := h.do("PUT", path, body)
+		if r.status != 200 || decode[setting](t, r) != want || status() != want {
+			t.Fatalf("unconfirmed change %s", r.body)
+		}
+	}
+	if status() != (setting{}) {
+		t.Fatal("expected off by default")
+	}
+	put(`{"on":true,"through":"2030-01-07"}`, setting{true, "2030-01-07"})
+	for _, body := range []string{`{"on":false,"through":"2030-01-08"}`, `{"on":true,"through":"2030-01-06"}`, `{"on":true,"through":"2030-02-29"}`, `{"on":true,"through":""}`, `{"on":true,"through":"2030-01-08T00:00:00Z"}`} {
+		wantError(t, h.do("PUT", path, body), 400, "through")
+	}
+	if h.changed.Load() != 1 || status().Through != "2030-01-07" {
+		t.Fatal("invalid date changed the active setting")
+	}
+	h.cache.SetCurrent(&engine.Decision{At: h.now, TankC: f64(65), InletC: f64(15)})
+	f := decode[engine.Forecast](t, h.do("GET", "/v1/forecast", ""))
+	if f.Current == nil || len(f.Current.Points) < 2 {
+		t.Fatal("missing forecast")
+	}
+	ps := f.Current.Points
+	if ps[0].Need != 2 || ps[len(ps)-1].Need != 0 {
+		t.Fatal("forecast did not return to normal tomorrow")
+	}
+	h.now = hm(24, 0).Add(-time.Second)
+	if !status().On {
+		t.Fatal("last day must be included")
+	}
+	h.now = hm(24, 0)
+	if status() != (setting{}) {
+		t.Fatal("setting still active at midnight")
+	}
+	put(`{"on":true}`, setting{On: true})
+	put(`{"on":false}`, setting{})
+}
+
+func TestAtHomeLocalMidnight(t *testing.T) {
+	loc, err := time.LoadLocation("Europe/Rome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, month := range []time.Month{time.March, time.October} {
+		h := newHarness(t)
+		h.srv.o.Location = loc
+		day := time.Date(2030, month+1, 0, 0, 0, 0, 0, loc)
+		for day.Weekday() != time.Sunday {
+			day = day.AddDate(0, 0, -1)
+		}
+		h.now = day.UTC()
+		r := h.do("PUT", "/v1/settings/at-home", `{"on":true,"through":"`+day.Format(time.DateOnly)+`"}`)
+		if r.status != 200 {
+			t.Fatal(string(r.body))
+		}
+		ivs, err := h.store.AtHomeIntervals(t.Context(), h.now, h.now.Add(48*time.Hour))
+		if err != nil || len(ivs) != 1 || !ivs[0].End.Equal(day.AddDate(0, 0, 1)) {
+			t.Fatalf("wrong local end: %v, %v", ivs, err)
+		}
+	}
+}

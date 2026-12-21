@@ -304,16 +304,52 @@ func (s *Store) Events(ctx context.Context, from, to time.Time) ([]Event, error)
 	return out, nil
 }
 
-// SetAtHome records the at-home switch at a given instant; a later write in the same second wins.
-func (s *Store) SetAtHome(ctx context.Context, at time.Time, on bool) error {
-	_, err := s.db.ExecContext(ctx, `
-		INSERT INTO settings_log (ts, key, value) VALUES (?, ?, ?)
-		ON CONFLICT (ts, key) DO UPDATE SET value = excluded.value`,
-		at.Unix(), keyAtHome, boolText(on))
+// SetAtHome replaces the current setting and its optional exclusive end atomically.
+// The only future entry is the scheduled off event. All earlier history stays intact.
+func (s *Store) SetAtHome(ctx context.Context, at time.Time, on bool, end time.Time) error {
+	if !end.IsZero() && (!on || end.Unix() <= at.Unix()) {
+		return errors.New("store: invalid at-home expiry")
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		return fmt.Errorf("store: begin at home: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if _, err := tx.ExecContext(ctx, `DELETE FROM settings_log WHERE key = ? AND ts >= ?`, keyAtHome, at.Unix()); err != nil {
+		return fmt.Errorf("store: replace at home: %w", err)
+	}
+	const insert = `INSERT INTO settings_log (ts, key, value) VALUES (?, ?, ?)`
+	if _, err := tx.ExecContext(ctx, insert, at.Unix(), keyAtHome, boolText(on)); err != nil {
 		return fmt.Errorf("store: set at home: %w", err)
 	}
-	return nil
+	if !end.IsZero() {
+		if _, err := tx.ExecContext(ctx, insert, end.Unix(), keyAtHome, boolText(false)); err != nil {
+			return fmt.Errorf("store: expire at home: %w", err)
+		}
+	}
+	return tx.Commit()
+}
+
+// AtHome reads the effective switch and next off event in one snapshot.
+// A zero end means there is no scheduled expiry.
+func (s *Store) AtHome(ctx context.Context, at time.Time) (bool, time.Time, error) {
+	var value string
+	var end sql.NullInt64
+	err := s.db.QueryRowContext(ctx, `
+		SELECT value, (SELECT MIN(ts) FROM settings_log WHERE key = ? AND ts > ? AND value = 'false')
+		FROM settings_log WHERE key = ? AND ts <= ? ORDER BY ts DESC LIMIT 1`,
+		keyAtHome, at.Unix(), keyAtHome, at.Unix()).Scan(&value, &end)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, time.Time{}, nil
+	}
+	if err != nil {
+		return false, time.Time{}, fmt.Errorf("store: read at home: %w", err)
+	}
+	on, err := parseBoolText(value)
+	if on && end.Valid {
+		return true, time.Unix(end.Int64, 0), nil
+	}
+	return on, time.Time{}, err
 }
 
 // AtHomeIntervals returns the parts of [from, to) during which the at-home switch was on.

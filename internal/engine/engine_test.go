@@ -645,7 +645,7 @@ func TestEvaluateUsesOverridesAndAtHome(t *testing.T) {
 	t.Run("at home cancels the day window", func(t *testing.T) {
 		st := openStore(t)
 		insert(t, st, samples)
-		if err := st.SetAtHome(t.Context(), hm(0, 7, 0), true); err != nil {
+		if err := st.SetAtHome(t.Context(), hm(0, 7, 0), true, time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		res, err := Evaluate(t.Context(), deps(st, nil), monday, now.Add(time.Second), now, nil)
