@@ -315,7 +315,7 @@ func TestAtHomeIntervals(t *testing.T) {
 			s := openTest(t)
 			ctx := t.Context()
 			for _, c := range tc.changes {
-				if err := s.SetAtHome(ctx, at(c.minute), c.on); err != nil {
+				if err := s.SetAtHome(ctx, at(c.minute), c.on, time.Time{}); err != nil {
 					t.Fatalf("SetAtHome: %v", err)
 				}
 			}
@@ -605,5 +605,52 @@ func TestShowerChanges(t *testing.T) {
 	}
 	if ok, err := s.RestoreChange(ctx, second, at(10)); err != nil || ok {
 		t.Fatal("expired change restored")
+	}
+}
+
+func TestAtHomeExpiryPersistsAndCanBeReplaced(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "home.sqlite")
+	open := func() *Store {
+		t.Helper()
+		db, err := Open(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return db
+	}
+	s := open()
+	set := func(minute int, on bool, end time.Time) {
+		t.Helper()
+		if err := s.SetAtHome(ctx, at(minute), on, end); err != nil {
+			t.Fatal(err)
+		}
+	}
+	set(0, true, at(10))
+	set(5, true, at(30))
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s = open()
+	defer func() { _ = s.Close() }()
+	check := func(minute int, want bool, until time.Time) {
+		t.Helper()
+		on, end, err := s.AtHome(ctx, at(minute))
+		if err != nil || on != want || !end.Equal(until) {
+			t.Fatalf("minute %d got %t %v %v", minute, on, end, err)
+		}
+	}
+	check(12, true, at(30))
+	set(13, true, at(20))
+	check(14, true, at(20))
+	check(20, false, time.Time{})
+	set(22, true, at(40))
+	set(23, false, time.Time{})
+	set(24, true, time.Time{})
+	check(25, true, time.Time{})
+	check(41, true, time.Time{})
+	ivs, err := s.AtHomeIntervals(ctx, at(0), at(60))
+	if err != nil || len(ivs) != 3 || !ivs[0].End.Equal(at(20)) || !ivs[1].Start.Equal(at(22)) || !ivs[1].End.Equal(at(23)) || !ivs[2].Start.Equal(at(24)) || !ivs[2].End.Equal(at(60)) {
+		t.Fatalf("history changed: %v %v", ivs, err)
 	}
 }

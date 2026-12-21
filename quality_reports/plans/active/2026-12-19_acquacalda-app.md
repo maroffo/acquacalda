@@ -39,6 +39,8 @@ Tabella in sola aggiunta.
 | 19 | Calendario | Preferenza per identificativo, Family solo se univoco al primo uso | Evitare sostituzioni accidentali se un calendario scompare | Si supportano più calendari |
 | 20 | Episodi | Una lettura ignota interrompe il conteggio del deficit senza riarmare un avviso già spedito | Evita nuovi avvisi dopo un’interruzione breve | Cambiano le regole |
 | 21 | Verifica visiva | Acquisire le viste SwiftUI in una finestra di prova privata con dati locali ed eventi sintetici | macOS non permette la cattura diretta delle finestre in questa sessione | Disponibile il permesso di cattura |
+| 22 | A casa con scadenza | Leggere lo stato dal servizio al posto della preferenza locale della decisione 17. Accettare un ultimo giorno facoltativo e incluso. | Il menu riflette anche le modifiche da altri client e la fine automatica. | - |
+| 23 | Ritorno al programma ordinario | Salvare nello stesso aggiornamento l’attivazione e una disattivazione alla mezzanotte locale successiva. | Lo storico e la previsione condividono la scadenza anche a servizio fermo, senza un timer nell’app. | - |
 
 ## Architettura
 
@@ -58,6 +60,7 @@ Tabella in sola aggiunta.
 - [x] 5. Ponte EventKit compilato e scelta del calendario coperta dai test. Dopo la richiesta di accesso del bundle, il conteggio in sola lettura ha confermato la presenza di eventi futuri.
 - [x] 6. Avvisi collegati a UserNotifications. Soglie, interruzione e riarmo verificati con un orologio sintetico senza fermare il servizio.
 - [x] 7. Bundle di rilascio firmato ad hoc e avviato da `app/dist`. Verificati il permesso e l’arrivo di eventi nel database locale. README aggiornato.
+- [x] 8. Aggiunta la data facoltativa ad A casa. Verificati la modifica, la cancellazione, il riavvio e il ritorno al programma ordinario nella previsione.
 
 ## Verifica
 
@@ -80,6 +83,8 @@ prima di dichiararla finita.
 
 ## Surprises & Discoveries
 
+- Il registro delle impostazioni supporta già una disattivazione futura. Quando cambia la durata, il servizio sostituisce la scadenza e conserva le righe precedenti al comando. I test coprono anche le giornate di 23 e 25 ore.
+
 - Un passo può attraversare la mezzanotte. Si divide il calore effettivo senza spostare il passo della politica. Il contatore comprende anche il tratto prima del primo stacco.
 - Il motore predefinito di SwiftPM rifiuta il minimo 27.3 con questo SDK. Il motore nativo accetta il minimo e i test funzionano indicando il framework già presente.
 - Il valore di A casa può divergere se modificato con un altro client. Al primo avvio viene mostrato spento senza inviare scritture.
@@ -100,3 +105,14 @@ stacco nel periodo scelto, mentre il grafico del serbatoio usa la cache recente.
 La prova non ha registrato l’app tra gli elementi di login e non ha interrotto la raccolta per generare una
 notifica reale. Restano da verificare la consegna di una notifica di sistema e l’apertura al login.
 Nessuna modifica alla politica o al comando della presa. Il merge resta al proprietario.
+
+
+### A casa con scadenza
+
+Il servizio espone lo stato corrente e accetta ancora il comando senza data.
+Superati `make check`, `make test-e2e`, `make vuln` e 24 test Swift con il
+motore nativo. Verificati la firma del bundle, il menu chiaro e il calendario
+scuro in una finestra di prova privata. Il confronto delle previsioni prima
+e dopo l’attivazione ha confermato il ripristino della riserva diurna e il
+mantenimento del risparmio notturno. La scadenza è stata verificata con
+orologi sintetici. Nessun comando alla presa.

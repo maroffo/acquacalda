@@ -52,7 +52,8 @@ type Store interface {
 	LatestEstimate(context.Context) (store.Estimate, error)
 	LatestSample(ctx context.Context) (store.Sample, bool, error)
 	ReplaceEvents(ctx context.Context, from, to time.Time, events []store.Event) error
-	SetAtHome(ctx context.Context, at time.Time, on bool) error
+	SetAtHome(ctx context.Context, at time.Time, on bool, end time.Time) error
+	AtHome(ctx context.Context, at time.Time) (bool, time.Time, error)
 	AddOverride(ctx context.Context, start, end time.Time, source string) error
 }
 
@@ -202,8 +203,15 @@ func (s *Server) internal(w http.ResponseWriter, r *http.Request, err error) {
 	writeError(w, http.StatusInternalServerError, "errore interno")
 }
 
+// HomeSetting uses an inclusive local date. An omitted date leaves the switch untimed.
+type HomeSetting struct {
+	On      bool   `json:"on"`
+	Through string `json:"through,omitempty"`
+}
+
 // Status is the body of GET /v1/status.
 type Status struct {
+	AtHome     HomeSetting       `json:"at_home"`
 	Extra      *schedule.Extra   `json:"extra,omitempty"`
 	Mode       string            `json:"mode"`
 	Now        time.Time         `json:"now"`
@@ -235,6 +243,15 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	now := s.o.Now()
 	out := Status{Mode: string(s.o.Config.Mode), Now: now}
 
+	on, end, err := s.o.Store.AtHome(ctx, now)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	out.AtHome.On = on
+	if !end.IsZero() {
+		out.AtHome.Through = end.In(s.o.Location).AddDate(0, 0, -1).Format(time.DateOnly)
+	}
 	latest, ok, err := s.o.Store.LatestSample(ctx)
 	if err != nil {
 		s.internal(w, r, err)
@@ -547,7 +564,8 @@ func (s *Server) putCalendar(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) putAtHome(w http.ResponseWriter, r *http.Request) {
 	var body struct {
-		On *bool `json:"on"`
+		On      *bool   `json:"on"`
+		Through *string `json:"through"`
 	}
 	if err := DecodeJSON(r.Body, &body); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -559,14 +577,24 @@ func (s *Server) putAtHome(w http.ResponseWriter, r *http.Request) {
 	}
 	s.edits.Lock()
 	defer s.edits.Unlock()
-	if err := s.o.Store.SetAtHome(r.Context(), s.o.Now(), *body.On); err != nil {
+	now := s.o.Now()
+	var end time.Time
+	setting := HomeSetting{On: *body.On}
+	if body.Through != nil {
+		day, err := time.ParseInLocation(time.DateOnly, *body.Through, s.o.Location)
+		if !setting.On || err != nil || !day.AddDate(0, 0, 1).After(now) {
+			writeError(w, http.StatusBadRequest, "through richiede on=true e una data da oggi in poi nel formato AAAA-MM-GG")
+			return
+		}
+		setting.Through = *body.Through
+		end = day.AddDate(0, 0, 1)
+	}
+	if err := s.o.Store.SetAtHome(r.Context(), now, setting.On, end); err != nil {
 		s.internal(w, r, err)
 		return
 	}
 	s.o.Changed()
-	writeJSON(w, http.StatusOK, struct {
-		On bool `json:"on"`
-	}{*body.On})
+	writeJSON(w, http.StatusOK, setting)
 }
 
 func (s *Server) heatNow(w http.ResponseWriter, r *http.Request) {

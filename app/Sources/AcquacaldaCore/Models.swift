@@ -6,6 +6,7 @@ import Foundation
 public struct Status: Decodable, Sendable {
     public let mode: String
     public let now: Date
+    public let atHome: HomeSetting?
     public let extra: ExtraReservation?
     public let evaluation: Evaluation?
     public let plug: Plug?
@@ -24,6 +25,30 @@ public struct Status: Decodable, Sendable {
         public let decision: Decision?
         public let message: String?
         public let stale: Bool
+    }
+}
+
+// A civil date must not move to the previous day when encoded near local midnight.
+public struct HomeSetting: Codable, Equatable, Sendable {
+    public let on: Bool
+    public let through: String?
+
+    public init(on: Bool, through date: Date? = nil, timeZone: TimeZone = .current) {
+        self.on = on
+        through = date.map { Self.format(timeZone).string(from: $0) }
+    }
+
+    public func lastDay(timeZone: TimeZone = .current) -> Date? {
+        through.flatMap { Self.format(timeZone).date(from: $0) }
+    }
+
+    private static func format(_ zone: TimeZone) -> DateFormatter {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.timeZone = zone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
     }
 }
 

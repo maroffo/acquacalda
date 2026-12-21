@@ -331,3 +331,30 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
         #expect(p.readyAt == nil)
     }
 }
+
+@Test func atHomeLocalDate() async throws {
+    let rome = try #require(TimeZone(identifier: "Europe/Rome"))
+    let date = try Date.ISO8601FormatStyle().parse("2030-03-30T23:00:00Z")
+    let setting = HomeSetting(on: true, through: date, timeZone: rome)
+    #expect(setting.through == "2030-03-31")
+    #expect(setting.lastDay(timeZone: rome) == date)
+    let status = try Client.decode(Status.self, from: Data("""
+        {"now":"2030-03-30T23:00:00Z","mode":"dry-run","today":{},
+         "at_home":{"on":true,"through":"2030-03-31"}}
+        """.utf8))
+    #expect(status.atHome == setting)
+    let client = Client(token: { String(repeating: "a", count: 64) }) { request in
+        #expect(request.url?.path == "/v1/settings/at-home")
+        #expect(request.httpMethod == "PUT")
+        let data = try #require(request.httpBody)
+        #expect(try JSONDecoder().decode(HomeSetting.self, from: data) == setting)
+        return (data, 200)
+    }
+    try await client.setAtHome(setting)
+    let missing = Client(token: { String(repeating: "a", count: 64) }) { _ in
+        (Data(#"{"on":true}"#.utf8), 200)
+    }
+    await #expect(throws: ClientError.invalidReply) { try await missing.setAtHome(setting) }
+    #expect(HomeSetting(on: true).through == nil)
+    #expect(HomeSetting(on: false).lastDay() == nil)
+}
