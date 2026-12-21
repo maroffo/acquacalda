@@ -129,8 +129,14 @@ Il lucchetto segnala un token mancante, illeggibile o rifiutato dal servizio.
 Il punto interrogativo indica una **riserva incerta**. Il menu ne spiega il motivo
 e mostra solo le docce richieste finché la stima non torna attendibile.
 
-- **A casa** sospende la fascia diurna. L’app ricorda l’ultimo valore confermato
-  dal servizio. Le modifiche fatte con altri client non sono visibili nel menu.
+- **A casa** sospende il risparmio diurno, compreso il prolungamento per gli
+  allenamenti. Restano valide le regole per la notte, le assenze e le modifiche
+  alle docce. L’interruttore attiva la modalità senza scadenza.
+  Con **Fino al…** puoi attivarla direttamente per un periodo o modificare la
+  data. Seleziona l’ultimo giorno incluso e premi **Conferma**. Il programma
+  ordinario riprende alla mezzanotte locale successiva anche se l’app è chiusa.
+  Spegni l’interruttore per terminare prima, oppure scegli **Mantieni A casa
+  senza scadenza** per togliere il limite. Il menu legge lo stato dal servizio.
 - **Gestisci docce** mostra le fasce di oggi e domani. Puoi posticipare o
   annullare una doccia programmata, ripristinarla oppure chiedere docce extra.
 - **Previsioni · 24 ore** mostra temperatura, riserva, accensioni e spesa
@@ -407,13 +413,13 @@ in ascolto sulla porta. Mantieni l’API su loopback.
 
 | Metodo | Percorso | Contenuto |
 |---|---|---|
-| GET | `/v1/status` | modalità, ultimo campione della presa, decisione corrente in `evaluation.decision` (temperatura simulata, docce stimate e richieste, motivo, `stale`, `uncertain` e, se presente, `uncertainty`), eventuale prenotazione in `extra`, kWh ed euro di oggi |
+| GET | `/v1/status` | modalità, ultimo campione della presa, decisione corrente in `evaluation.decision` (temperatura simulata, docce stimate e richieste, motivo, `stale`, `uncertain` e, se presente, `uncertainty`), impostazione `at_home` con `on` e l’eventuale data `through`, eventuale prenotazione in `extra`, kWh ed euro di oggi |
 | GET | `/v1/cycles?from&to` | cicli con inizio, fine, durata, kWh, euro, pausa prima, prelievo stimato |
 | GET | `/v1/series?from&to&step` | per ogni passo (`step` come `5m` o `1h`): potenza media, temperatura esterna, nuvole, pioggia, temperatura e presa del serbatoio ombra, soglia richiesta (`required_c`), docce richieste (`need`) e motivo (`need_reason`) |
 | GET | `/v1/daily?from&to` | `days` con una riga per giorno locale (`day`, mezzanotte RFC 3339), `real_kwh`, `real_eur`, `shadow_kwh`, `shadow_eur`, `baseline_kwh`, `saved_kwh`, `saved_eur`. Valori assenti a `null`. Il campo `approximate` segnala lacune nella simulazione. Condivide il limite di un calcolo alla volta con `report` |
 | GET | `/v1/report?from&to` | ricostruzione storica del dry run, senza parametri l’ultimo rapporto calcolato, un solo calcolo alla volta (503 se ce n’è già uno) |
 | PUT | `/v1/calendar` | `{"from","to","events":[{"title","start","end"}]}`: sostituisce gli eventi salvati nel periodo (al massimo 31 giorni) |
-| PUT | `/v1/settings/at-home` | `{"on": true}` o `{"on": false}` |
+| PUT | `/v1/settings/at-home` | `{"on":true,"through":"2030-01-15"}` fino alla data inclusa, `{"on":true}` senza scadenza o `{"on":false}` per disattivare |
 | GET | `/v1/forecast` | previsione delle prossime 24 ore sul programma confermato, senza scritture |
 | GET | `/v1/showers` | fasce ordinarie di oggi e domani in `windows` e modifiche attive in `changes` |
 | POST | `/v1/shower-changes/preview` | anteprima di un annullamento o spostamento senza scritture |
@@ -421,6 +427,12 @@ in ascolto sulla porta. Mantieni l’API su loopback.
 | POST | `/v1/extra-showers/preview` | anteprima senza scritture. Corpo con `count` (1 o 2) e `at` facoltativo, istante RFC 3339 entro le prossime 24 ore. Se omesso vale adesso |
 | PUT | `/v1/extra-showers` | stesso corpo dell’anteprima per confermare o sostituire. Con `{"count":0}` annulla anche se manca una decisione aggiornata |
 | POST | `/v1/heat-now` | accensione a mano per `manual_override_minutes` (in dry run vale per il serbatoio ombra) |
+
+Per **A casa** il campo facoltativo `through` è una data locale nel formato
+`AAAA-MM-GG`, da oggi in poi, ammessa solo con `on` attivo. La risposta conferma
+la nuova impostazione, visibile anche in `GET /v1/status`. Ogni conferma
+sostituisce la scadenza precedente. Il servizio conserva lo storico e usa la
+nuova data anche per le previsioni.
 
 La previsione contiene `from`, `to` e `current`. Ogni scenario riporta
 `kwh`, `eur` e una serie `points` con `at`, `tank_c`, `showers`, `need`,
