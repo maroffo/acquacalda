@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/maroffo/acquacalda/internal/config"
 	"github.com/maroffo/acquacalda/internal/engine"
 	"github.com/maroffo/acquacalda/internal/schedule"
 )
@@ -105,4 +106,55 @@ func (s *Server) changeShower(w http.ResponseWriter, r *http.Request) {
 		s.o.Changed()
 	}
 	writeJSON(w, http.StatusOK, x)
+}
+
+// completedShower records a draw against the interval displayed by the app.
+// Heating makes the estimate uncertain, but is exactly when a report can help.
+func (s *Server) completedShower(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		MeterCutoff    time.Time `json:"meter_cutoff"`
+		PreviousLiters *int      `json:"previous_liters"`
+		Liters         int       `json:"liters"`
+	}
+	if err := DecodeJSON(r.Body, &req); err != nil || req.MeterCutoff.IsZero() || req.MeterCutoff.Nanosecond() != 0 ||
+		req.PreviousLiters == nil || *req.PreviousLiters < 0 ||
+		(req.Liters != 40 && req.Liters != 65 && req.Liters != 85) {
+		writeError(w, http.StatusBadRequest, "indica l’ultimo stacco, il totale precedente e una doccia da 40, 65 o 85 litri")
+		return
+	}
+	s.edits.Lock()
+	defer s.edits.Unlock()
+	ctx := r.Context()
+	latest, ok, err := s.o.Store.LatestSample(ctx)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	dec := s.o.Cache.Current()
+	now := s.o.Now()
+	freshFor := 3 * s.o.Config.Plug.PollInterval
+	if freshFor <= 0 {
+		freshFor = engine.MaxSampleGap
+	}
+	if s.o.Config.Mode != config.ModeDryRun || dec == nil || dec.Stale || dec.TankC == nil ||
+		dec.MeterCutoff.IsZero() || now.Sub(dec.At) > 2*engine.PolicyStep || !ok || now.Sub(latest.At) > freshFor {
+		writeError(w, http.StatusUnprocessableEntity, "serve una stima aggiornata in dry run")
+		return
+	}
+	const conflict = "stacco o totale cambiato, controlla le docce già segnalate"
+	if !dec.MeterCutoff.Equal(req.MeterCutoff) || dec.ReportedLiters != *req.PreviousLiters {
+		writeError(w, http.StatusConflict, conflict)
+		return
+	}
+	saved, err := s.o.Store.ReportShower(ctx, req.MeterCutoff, *req.PreviousLiters, req.Liters)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if !saved {
+		writeError(w, http.StatusConflict, conflict)
+		return
+	}
+	s.o.Changed()
+	writeJSON(w, http.StatusOK, map[string]int{"reported_liters": *req.PreviousLiters + req.Liters})
 }

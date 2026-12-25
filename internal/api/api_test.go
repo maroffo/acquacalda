@@ -761,7 +761,7 @@ func TestBearerRequiredBeforeDispatch(t *testing.T) {
 	for _, route := range []struct{ method, path string }{
 		{"GET", "status"}, {"GET", "cycles"}, {"GET", "series"}, {"GET", "daily"}, {"GET", "report"},
 		{"PUT", "calendar"}, {"PUT", "settings/at-home"}, {"POST", "heat-now"}, {"PUT", "extra-showers"}, {"POST", "extra-showers/preview"},
-		{"GET", "forecast"}, {"GET", "showers"}, {"PUT", "shower-changes"}, {"POST", "shower-changes/preview"},
+		{"PUT", "completed-showers"}, {"GET", "forecast"}, {"GET", "showers"}, {"PUT", "shower-changes"}, {"POST", "shower-changes/preview"},
 	} {
 		for _, headers := range [][]string{
 			nil, {"Bearer "}, {"Bearer " + strings.Repeat("b", 64)}, {"Basic " + testToken},
@@ -905,5 +905,56 @@ func TestAtHomeLocalMidnight(t *testing.T) {
 		if err != nil || len(ivs) != 1 || !ivs[0].End.Equal(day.AddDate(0, 0, 1)) {
 			t.Fatalf("wrong local end: %v, %v", ivs, err)
 		}
+	}
+}
+
+func TestCompletedShowers(t *testing.T) {
+	h := newHarness(t)
+	const path = "/v1/completed-showers"
+	const valid = `{"meter_cutoff":"2030-01-07T10:00:00Z","previous_liters":0,"liters":40}`
+	for _, bad := range []string{"{}", strings.Replace(valid, "40", "41", 1), strings.Replace(valid, `"previous_liters":0,`, "", 1), strings.Replace(valid, "00Z", "00.1Z", 1)} {
+		if r := h.do("PUT", path, bad); r.status != 400 {
+			t.Fatalf("invalid %s returned %d", bad, r.status)
+		}
+	}
+	if r := h.do("PUT", path, valid); r.status != 422 {
+		t.Fatalf("no estimate: %d", r.status)
+	}
+	cutoff := hm(10, 0)
+	state := store.Estimate{At: h.now, MeterCutoff: cutoff, LastCutoff: cutoff, TankC: 68}
+	if err := h.store.InsertDecision(t.Context(), store.Decision{At: h.now, Estimate: &state, TankC: &state.TankC}); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.store.InsertSample(t.Context(), store.Sample{At: h.now, On: true, PowerW: 1200}); err != nil {
+		t.Fatal(err)
+	}
+	d := engine.Decision{At: h.now, MeterCutoff: cutoff, TankC: &state.TankC, Uncertain: true, Uncertainty: "heating"}
+	h.cache.SetCurrent(&d)
+	r := h.do("PUT", path, valid)
+	if r.status != 200 || decode[map[string]int](t, r)["reported_liters"] != 40 {
+		t.Fatalf("report: %s", r.body)
+	}
+	if h.do("PUT", path, valid).status != 409 {
+		t.Fatal("retried shower was not rejected")
+	}
+	next := d
+	next.ReportedLiters = 40
+	h.cache.SetCurrent(&next)
+	body := `{"meter_cutoff":"2030-01-07T10:00:00Z","previous_liters":40,"liters":85}`
+	if h.do("PUT", path, strings.Replace(body, "10:00", "09:00", 1)).status != 409 {
+		t.Fatal("wrong cutoff")
+	}
+	if h.do("PUT", path, body).status != 200 {
+		t.Fatal("second shower rejected")
+	}
+	latest := next
+	latest.ReportedLiters = 125
+	h.cache.SetCurrent(&latest)
+	h.now = h.now.Add(2 * time.Minute)
+	if h.do("PUT", path, strings.Replace(body, ":40", ":125", 1)).status != 422 {
+		t.Fatal("meter stopped")
+	}
+	if h.changed.Load() != 2 {
+		t.Fatal("unexpected refreshes")
 	}
 }
