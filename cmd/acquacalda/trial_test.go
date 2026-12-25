@@ -235,3 +235,10 @@ func TestTrialNoHeatFromCachedDecision(t *testing.T) {
 		t.Fatalf("expired sample must suspend: %+v", c.state)
 	}
 }
+
+func TestTrialConfirmationReachesConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.json")
+	if code, _, err := runCLI(t, "trial-start", "-confirm-15-days", "-config", path); code != 1 || !strings.Contains(err, "missing.json") {
+		t.Fatal(code, err)
+	}
+}

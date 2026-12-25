@@ -55,7 +55,7 @@ func cli(ctx context.Context, e env, args []string) int {
 	var err error
 	switch args[0] {
 	case "trial-start":
-		err = cmdTrial(ctx, e, args)
+		err = cmdTrial(ctx, e, args[1:])
 	case "run":
 		err = cmdRun(ctx, e, args[1:])
 	case "import-logger":
