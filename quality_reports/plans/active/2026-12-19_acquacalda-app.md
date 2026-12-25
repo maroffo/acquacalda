@@ -41,6 +41,7 @@ Tabella in sola aggiunta.
 | 21 | Verifica visiva | Acquisire le viste SwiftUI in una finestra di prova privata con dati locali ed eventi sintetici | macOS non permette la cattura diretta delle finestre in questa sessione | Disponibile il permesso di cattura |
 | 22 | A casa con scadenza | Leggere lo stato dal servizio al posto della preferenza locale della decisione 17. Accettare un ultimo giorno facoltativo e incluso. | Il menu riflette anche le modifiche da altri client e la fine automatica. | - |
 | 23 | Ritorno al programma ordinario | Salvare nello stesso aggiornamento l’attivazione e una disattivazione alla mezzanotte locale successiva. | Lo storico e la previsione condividono la scadenza anche a servizio fermo, senza un timer nell’app. | - |
+| 24 | Ho fatto una doccia | Sottrarre subito il calore di 40, 65 o 85 L di acqua miscelata, secondo la scelta nel menu. Correggere la stima al prossimo stacco fisico. | Il recupero segue la riserva prevista senza cambiare le prenotazioni. Lo stacco e il totale precedente proteggono dai doppi invii. | - |
 
 ## Architettura
 
@@ -61,6 +62,7 @@ Tabella in sola aggiunta.
 - [x] 6. Avvisi collegati a UserNotifications. Soglie, interruzione e riarmo verificati con un orologio sintetico senza fermare il servizio.
 - [x] 7. Bundle di rilascio firmato ad hoc e avviato da `app/dist`. Verificati il permesso e l’arrivo di eventi nel database locale. README aggiornato.
 - [x] 8. Aggiunta la data facoltativa ad A casa. Verificati la modifica, la cancellazione, il riavvio e il ritorno al programma ordinario nella previsione.
+- [x] 9. Aggiunta la segnalazione di una doccia appena fatta. Verificati la somma di più segnalazioni, la ripresa al riavvio e il conguaglio allo stacco.
 
 ## Verifica
 
@@ -82,6 +84,8 @@ prima di dichiararla finita.
 | Prova minima per chiudere | `make check`, `swift test`, app provata dal vivo |
 
 ## Surprises & Discoveries
+
+- Una segnalazione può arrivare mentre il servizio calcola la decisione o chiude il ciclo. Il totale segnalato e i litri già conteggiati vanno salvati separatamente. Se il serbatoio raggiunge la temperatura di ingresso, si corregge solo il calore effettivamente sottratto.
 
 - Il registro delle impostazioni supporta già una disattivazione futura. Quando cambia la durata, il servizio sostituisce la scadenza e conserva le righe precedenti al comando. I test coprono anche le giornate di 23 e 25 ore.
 
@@ -116,3 +120,13 @@ scuro in una finestra di prova privata. Il confronto delle previsioni prima
 e dopo l’attivazione ha confermato il ripristino della riserva diurna e il
 mantenimento del risparmio notturno. La scadenza è stata verificata con
 orologi sintetici. Nessun comando alla presa.
+
+### Ho fatto una doccia
+
+Il menu mostra l’ultimo stacco e il totale provvisorio. La prova con presa
+simulata ha verificato la nuova stima e il rifiuto di un invio ripetuto.
+Verificati anche i casi di riserva sufficiente e di stacco prima del ricalcolo.
+Superati i controlli Go e 25 test Swift. Verificati la firma e l’avvio
+del bundle e, con dati sintetici, il menu chiaro e la scelta dei litri in
+modalità scura. Il servizio aggiornato risponde in dry run. Nessuna doccia
+di prova registrata sul servizio locale e nessun comando alla presa.

@@ -162,3 +162,71 @@ func TestCurrentResumedSampleCannotRestoreExpiredHeat(t *testing.T) {
 		t.Fatal("recovery credited heat during stale readings")
 	}
 }
+
+func TestCurrentShowerCorrections(t *testing.T) {
+	for _, liters := range []int{40, 65, 85, 170} {
+		r := newLiveReplay(t, liveTrace(3200), 0.85)
+		tk := Params(r.deps.Config, time.UTC).Tank
+		now := drawTime.Add(20 * time.Minute)
+		_, prior := r.current(now, store.Estimate{})
+		prior.TankC = 68
+		prior.ReportedLiters = liters
+		d, s := r.current(now, prior)
+		want := tk.Draw(68, tk.ShowerWh(10)*float64(liters)/tk.ShowerLiters, 10)
+		if math.Abs(s.TankC-want) > 1e-8 || !d.On || !d.Uncertain || d.ReportedLiters != liters || !d.MeterCutoff.Equal(prior.MeterCutoff) {
+			t.Fatalf("provisional %d: %+v", liters, s)
+		}
+		_, again := r.current(now, s)
+		if s != again {
+			t.Fatal("repeated debit")
+		}
+		cutoff := r.full.Cycles[1].End
+		expected := s
+		advance(&expected, tk, cutoff, now.Add(5*time.Minute))
+		// Only the actual temperature drop can be refunded if the tank hit the inlet.
+		want = expected.TankC + 68 - want - r.full.Draws[0].KWh*1000/tk.CapacityWhPerK()
+		next, settled := r.current(cutoff, s)
+		if math.Abs(settled.TankC-want) > 1e-8 || next.ReportedLiters != 0 || settled.AppliedWh != 0 || settled.AppliedLiters != 0 || next.Uncertain {
+			t.Fatalf("settled %d: %+v want %v", liters, settled, want)
+		}
+		_, same := r.current(cutoff, settled)
+		if settled != same {
+			t.Fatal("repeated correction")
+		}
+	}
+}
+
+func TestCurrentReportsBeforeOneCutoff(t *testing.T) {
+	r := newLiveReplay(t, liveTrace(3200), 0.85)
+	now := drawTime.Add(20 * time.Minute)
+	_, s := r.current(now, store.Estimate{})
+	s.ReportedLiters = 40
+	_, first := r.current(now, s)
+	first.ReportedLiters += 65
+	_, second := r.current(now, first)
+	s.ReportedLiters = 105
+	_, combined := r.current(now, s)
+	if second.AppliedLiters != 105 || math.Abs(second.AppliedWh-combined.AppliedWh) > 1e-8 || math.Abs(second.TankC-combined.TankC) > 1e-8 {
+		t.Fatal("new shower must debit only the additional liters")
+	}
+}
+
+func TestCurrentShowerRespectsReserveAndClosedInterval(t *testing.T) {
+	r := newLiveReplay(t, liveTrace(3200), 1)
+	now := drawTime.Add(20 * time.Minute)
+	_, prior := r.current(now, store.Estimate{})
+	pending := prior
+	pending.ReportedLiters = 40
+	d, debited := r.current(now, pending)
+	if d.On || *d.Showers < float64(d.Need) || debited.TankC >= prior.TankC {
+		t.Fatalf("a report with sufficient reserve must not force heat: %+v", d)
+	}
+
+	// A physical cutoff may be collected between the API write and evaluation.
+	cutoff := r.full.Cycles[1].End
+	_, want := r.current(cutoff, prior)
+	_, got := r.current(cutoff, pending)
+	if got != want {
+		t.Fatalf("closed interval charged twice: %+v, want %+v", got, want)
+	}
+}

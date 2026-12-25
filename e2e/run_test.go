@@ -197,12 +197,15 @@ func TestRunDryRun(t *testing.T) {
 
 	base := "http://" + listen
 	var token string
-	call := func(method, path string) (int, []byte, error) {
+	call := func(method, path string, payload ...string) (int, []byte, error) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		req, err := http.NewRequestWithContext(ctx, method, base+path, nil)
+		req, err := http.NewRequestWithContext(ctx, method, base+path, strings.NewReader(strings.Join(payload, "")))
 		if err != nil {
 			return 0, nil, err
+		}
+		if len(payload) > 0 {
+			req.Header.Set("Content-Type", "application/json")
 		}
 		if token != "" {
 			req.Header.Set("Authorization", "Bearer "+token)
@@ -254,9 +257,12 @@ func TestRunDryRun(t *testing.T) {
 		} `json:"plug"`
 		Evaluation *struct {
 			Decision *struct {
-				On     bool   `json:"on"`
-				Reason string `json:"reason"`
-				Stale  bool   `json:"stale"`
+				On             bool      `json:"on"`
+				Reason         string    `json:"reason"`
+				Stale          bool      `json:"stale"`
+				MeterCutoff    time.Time `json:"meter_cutoff"`
+				ReportedLiters int       `json:"reported_liters"`
+				TankC          float64   `json:"tank_c"`
 			} `json:"decision"`
 		} `json:"evaluation"`
 	}
@@ -270,6 +276,25 @@ func TestRunDryRun(t *testing.T) {
 	})
 	if status.Mode != "dry-run" || status.Plug == nil || !status.Plug.On || status.Plug.PowerW != 1.5 || !status.Evaluation.Decision.On {
 		t.Errorf("status %+v, want dry-run, the plug's reading, and the shadow heating", status)
+	}
+
+	const path = "/v1/completed-showers"
+	before := *status.Evaluation.Decision
+	report := fmt.Sprintf(`{"meter_cutoff":%q,"previous_liters":0,"liters":65}`, before.MeterCutoff.Format(time.RFC3339))
+	if code, body, err := call(http.MethodPut, path, report); err != nil || code != http.StatusOK {
+		t.Fatalf("report: %d %s %v", code, body, err)
+	}
+	waitFor("a single provisional shower debit", func() bool {
+		_, body, err := call(http.MethodGet, "/v1/status")
+		status.Evaluation = nil
+		if err != nil || json.Unmarshal(body, &status) != nil || status.Evaluation == nil {
+			return false
+		}
+		d := status.Evaluation.Decision
+		return d != nil && d.ReportedLiters == 65 && d.TankC < before.TankC
+	})
+	if code, _, err := call(http.MethodPut, path, report); err != nil || code != http.StatusConflict {
+		t.Fatalf("duplicate report: %d %v", code, err)
 	}
 
 	if err := cmd.Process.Signal(syscall.SIGTERM); err != nil {

@@ -46,6 +46,7 @@ const (
 // Store is the part of the service store the API uses.
 type Store interface {
 	engine.Store
+	ReportShower(ctx context.Context, cutoff time.Time, before, liters int) (bool, error)
 	AddChange(context.Context, schedule.Change) (int64, error)
 	RestoreChange(context.Context, int64, time.Time) (bool, error)
 	SetExtra(context.Context, schedule.Extra) error
@@ -110,6 +111,7 @@ func New(o Options) *Server {
 	s.route("/v1/report", http.MethodGet, s.report)
 	s.route("/v1/calendar", http.MethodPut, s.putCalendar)
 	s.route("/v1/settings/at-home", http.MethodPut, s.putAtHome)
+	s.route("/v1/completed-showers", http.MethodPut, s.completedShower)
 	s.route("/v1/showers", http.MethodGet, s.showers)
 	s.route("/v1/shower-changes", http.MethodPut, s.changeShower)
 	s.route("/v1/shower-changes/preview", http.MethodPost, s.changeShower)

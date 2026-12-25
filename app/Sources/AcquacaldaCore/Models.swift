@@ -54,6 +54,8 @@ public struct HomeSetting: Codable, Equatable, Sendable {
 
 public struct Decision: Decodable, Sendable {
     public let at: Date
+    public let meterCutoff: Date?
+    public let reportedLiters: Int?
     public let on, stale: Bool
     private let uncertain: Bool?
     public let uncertainty: String?
