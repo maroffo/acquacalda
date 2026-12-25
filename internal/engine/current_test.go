@@ -210,3 +210,23 @@ func TestCurrentReportsBeforeOneCutoff(t *testing.T) {
 		t.Fatal("new shower must debit only the additional liters")
 	}
 }
+
+func TestCurrentShowerRespectsReserveAndClosedInterval(t *testing.T) {
+	r := newLiveReplay(t, liveTrace(3200), 1)
+	now := drawTime.Add(20 * time.Minute)
+	_, prior := r.current(now, store.Estimate{})
+	pending := prior
+	pending.ReportedLiters = 40
+	d, debited := r.current(now, pending)
+	if d.On || *d.Showers < float64(d.Need) || debited.TankC >= prior.TankC {
+		t.Fatalf("a report with sufficient reserve must not force heat: %+v", d)
+	}
+
+	// A physical cutoff may be collected between the API write and evaluation.
+	cutoff := r.full.Cycles[1].End
+	_, want := r.current(cutoff, prior)
+	_, got := r.current(cutoff, pending)
+	if got != want {
+		t.Fatalf("closed interval charged twice: %+v, want %+v", got, want)
+	}
+}
