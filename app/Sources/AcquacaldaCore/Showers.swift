@@ -40,3 +40,23 @@ public struct ChangePlan: Decodable, Sendable {
         return target > 0 && (issue == "uncertain" || (issue == nil && readyAt != nil))
     }
 }
+
+public enum ShowerSize: Int, CaseIterable, Sendable {
+    case quick = 40, standard = 65, long = 85
+}
+
+// Keep the interval from when the menu opened, even if a refresh arrives before the tap.
+public struct ReportInterval: Equatable, Sendable {
+    public let meterCutoff: Date
+    public let previousLiters: Int
+}
+
+extension Decision {
+    public var reportInterval: ReportInterval? {
+        let total = reportedLiters ?? 0
+        guard !stale, let meterCutoff, tankC != nil, total >= 0, total <= Int.max - ShowerSize.long.rawValue else {
+            return nil
+        }
+        return ReportInterval(meterCutoff: meterCutoff, previousLiters: total)
+    }
+}

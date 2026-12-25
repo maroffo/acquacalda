@@ -358,3 +358,38 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
     #expect(HomeSetting(on: true).through == nil)
     #expect(HomeSetting(on: false).lastDay() == nil)
 }
+
+@Test func completedShowers() async throws {
+    func reading(_ total: Int? = nil, stale: Bool = false) throws -> Decision {
+        let reported = total.map { #","reported_liters":\#($0)"# } ?? ""
+        return try Client.decode(Decision.self, from: Data("""
+            {"at":"\(stamp)","reason":"base","on":false,"tank_c":60,"need":1,"need_reason":"base",
+             "stale":\(stale),"uncertainty":"heating","meter_cutoff":"\(stamp)"\(reported)}
+            """.utf8))
+    }
+    #expect(try decision().reportInterval == nil)
+    #expect(try reading(stale: true).reportInterval == nil)
+    #expect(try reading().reportInterval?.previousLiters == 0)
+    let interval = try #require(try reading(40).reportInterval)
+    #expect(interval.meterCutoff == instant)
+    #expect(try reading(105).reportInterval != interval)
+    #expect(ShowerSize.allCases.map(\.rawValue) == [40, 65, 85])
+    for size in ShowerSize.allCases {
+        let total = 40 + size.rawValue
+        let client = Client(token: { String(repeating: "a", count: 64) }) { request in
+            #expect(request.httpMethod == "PUT")
+            #expect(request.url?.path == "/v1/completed-showers")
+            let data = try #require(request.httpBody)
+            let json = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+            #expect(json["meter_cutoff"] as? String == stamp)
+            #expect(json["previous_liters"] as? Int == 40)
+            #expect(json["liters"] as? Int == size.rawValue)
+            return (Data(#"{"reported_liters":\#(total)}"#.utf8), 200)
+        }
+        try await client.reportShower(size, in: interval)
+    }
+    let wrong = Client(token: { "" }) { _ in (Data(#"{"reported_liters":65}"#.utf8), 200) }
+    await #expect(throws: ClientError.invalidReply) { try await wrong.reportShower(.standard, in: interval) }
+    let changed = Client(token: { "" }) { _ in (Data(), 409) }
+    await #expect(throws: ClientError.http(409)) { try await changed.reportShower(.quick, in: interval) }
+}

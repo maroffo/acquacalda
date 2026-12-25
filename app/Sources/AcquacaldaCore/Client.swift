@@ -161,6 +161,20 @@ extension Client {
 }
 
 extension Client {
+    public func reportShower(_ size: ShowerSize, in interval: ReportInterval) async throws {
+        struct Report: Encodable {
+            let meterCutoff: String
+            let previousLiters, liters: Int
+        }
+        struct Receipt: Decodable { let reportedLiters: Int }
+        let encoder = JSONEncoder()
+        encoder.keyEncodingStrategy = .convertToSnakeCase
+        let report = Report(meterCutoff: interval.meterCutoff.ISO8601Format(),
+                            previousLiters: interval.previousLiters, liters: size.rawValue)
+        let receipt: Receipt = try await request("completed-showers", method: "PUT", body: encoder.encode(report))
+        guard receipt.reportedLiters == interval.previousLiters + size.rawValue else { throw ClientError.invalidReply }
+    }
+
     public func showers() async throws -> ShowerAgenda { try await request("showers") }
 
     public func changeShower(_ window: ShowerWindow, to: Date?, preview: Bool) async throws -> ChangePlan {
