@@ -759,7 +759,7 @@ func TestStatusNeverSubstitutesReplay(t *testing.T) {
 func TestBearerRequiredBeforeDispatch(t *testing.T) {
 	h := newHarness(t)
 	for _, route := range []struct{ method, path string }{
-		{"GET", "status"}, {"GET", "cycles"}, {"GET", "series"}, {"GET", "daily"}, {"GET", "report"},
+		{"POST", "trial/stop"}, {"GET", "status"}, {"GET", "cycles"}, {"GET", "series"}, {"GET", "daily"}, {"GET", "report"},
 		{"PUT", "calendar"}, {"PUT", "settings/at-home"}, {"POST", "heat-now"}, {"PUT", "extra-showers"}, {"POST", "extra-showers/preview"},
 		{"PUT", "completed-showers"}, {"GET", "forecast"}, {"GET", "showers"}, {"PUT", "shower-changes"}, {"POST", "shower-changes/preview"},
 	} {
@@ -956,5 +956,23 @@ func TestCompletedShowers(t *testing.T) {
 	}
 	if h.changed.Load() != 2 {
 		t.Fatal("unexpected refreshes")
+	}
+}
+
+func TestTrialStatusAndStop(t *testing.T) {
+	h := newHarness(t)
+	if r := h.do("POST", "/v1/trial/stop", ""); r.status != 409 {
+		t.Fatalf("no trial %d", r.status)
+	}
+	x := store.Trial{Phase: store.Active, Started: h.now}
+	h.srv.o.Trial = func() store.Trial { return x }
+	h.srv.o.StopTrial = func(context.Context) error { x.Phase = store.Returning; return nil }
+	r := h.do("GET", "/v1/status", "")
+	status := decode[Status](t, r)
+	if status.Mode != "live" || status.Trial == nil || !status.Trial.End.Equal(x.End()) {
+		t.Fatal(string(r.body))
+	}
+	if r := h.do("POST", "/v1/trial/stop", ""); r.status != 200 || h.changed.Load() != 1 || x.Phase != store.Returning {
+		t.Fatal(r.status)
 	}
 }

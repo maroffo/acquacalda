@@ -136,9 +136,9 @@ func (s *Server) completedShower(w http.ResponseWriter, r *http.Request) {
 	if freshFor <= 0 {
 		freshFor = engine.MaxSampleGap
 	}
-	if s.o.Config.Mode != config.ModeDryRun || dec == nil || dec.Stale || dec.TankC == nil ||
+	if (s.o.Config.Mode != config.ModeDryRun && s.o.Config.Mode != config.ModeLive) || dec == nil || dec.Stale || dec.TankC == nil ||
 		dec.MeterCutoff.IsZero() || now.Sub(dec.At) > 2*engine.PolicyStep || !ok || now.Sub(latest.At) > freshFor {
-		writeError(w, http.StatusUnprocessableEntity, "serve una stima aggiornata in dry run")
+		writeError(w, http.StatusUnprocessableEntity, "serve una stima aggiornata")
 		return
 	}
 	const conflict = "stacco o totale cambiato, controlla le docce già segnalate"
