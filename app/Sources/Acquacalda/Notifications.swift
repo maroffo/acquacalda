@@ -38,7 +38,7 @@ final class Notifications {
         for alert in pending {
             pending.remove(alert)
             let content = UNMutableNotificationContent()
-            content.title = "Acquacalda · Dry run"
+            content.title = "Acquacalda"
             content.sound = .default
             content.body = switch alert {
             case .offline: "Lo stato del servizio non è disponibile da almeno 5 minuti."

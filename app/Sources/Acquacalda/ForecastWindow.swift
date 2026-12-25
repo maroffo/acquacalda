@@ -88,7 +88,7 @@ struct ForecastWindow: View {
         VStack(spacing: 0) {
             HStack(spacing: 14) {
                 Text("Prossime 24 ore").font(.title2.bold())
-                Text("DRY RUN").font(.caption.bold()).foregroundStyle(.secondary)
+                Text(monitor.status?.badge ?? "OFFLINE").font(.caption.bold()).foregroundStyle(.secondary)
                 Spacer()
                 if model.loading { ProgressView().controlSize(.small) }
                 if let data = model.data {

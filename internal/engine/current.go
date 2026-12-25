@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/maroffo/acquacalda/internal/config"
 	"github.com/maroffo/acquacalda/internal/policy"
 	"github.com/maroffo/acquacalda/internal/shadow"
 	"github.com/maroffo/acquacalda/internal/store"
@@ -74,33 +75,37 @@ func Current(ctx context.Context, d Deps, from, now time.Time, prior store.Estim
 	if stale && last.At.Before(until) {
 		until = last.At
 	}
-	// A draw belongs to the cutoff that confirmed it. The timestamp inferred
-	// for the historical report may precede several already-issued decisions.
-	draws := make(map[int]float64)
-	for _, dr := range a.draws {
-		draws[dr.Cycle] = dr.EnergyWh
-	}
-	gaps := make(map[int64]float64)
-	for _, dr := range a.gapDraws {
-		gaps[dr.At.Unix()] = dr.EnergyWh
-	}
-	for i, c := range a.cycles {
-		if !c.EndedByCutoff || !c.End.After(state.MeterCutoff) {
-			continue
+	if d.Config.Mode == config.ModeLive {
+		advanceMetered(&state, p.Tank, a, now)
+	} else {
+		// A draw belongs to the cutoff that confirmed it. The timestamp inferred
+		// for the historical report may precede several already-issued decisions.
+		draws := make(map[int]float64)
+		for _, dr := range a.draws {
+			draws[dr.Cycle] = dr.EnergyWh
 		}
-		advance(&state, p.Tank, c.End, until)
-		wh := draws[i] + gaps[state.MeterCutoff.Unix()]
-		// Replace the provisional debit with the estimate from this closed
-		// interval, keeping the heat actually simulated during recovery.
-		if wh >= state.AppliedWh {
-			state.TankC = p.Tank.Draw(state.TankC, wh-state.AppliedWh, inlet(c.End))
-		} else {
-			state.TankC = min(p.Tank.CutoffC, state.TankC+(state.AppliedWh-wh)/p.Tank.CapacityWhPerK())
+		gaps := make(map[int64]float64)
+		for _, dr := range a.gapDraws {
+			gaps[dr.At.Unix()] = dr.EnergyWh
 		}
-		state.ReportedLiters, state.AppliedLiters, state.AppliedWh = 0, 0, 0
-		state.MeterCutoff = c.End
+		for i, c := range a.cycles {
+			if !c.EndedByCutoff || !c.End.After(state.MeterCutoff) {
+				continue
+			}
+			advance(&state, p.Tank, c.End, until)
+			wh := draws[i] + gaps[state.MeterCutoff.Unix()]
+			// Replace the provisional debit with the estimate from this closed
+			// interval, keeping the heat actually simulated during recovery.
+			if wh >= state.AppliedWh {
+				state.TankC = p.Tank.Draw(state.TankC, wh-state.AppliedWh, inlet(c.End))
+			} else {
+				state.TankC = min(p.Tank.CutoffC, state.TankC+(state.AppliedWh-wh)/p.Tank.CapacityWhPerK())
+			}
+			state.ReportedLiters, state.AppliedLiters, state.AppliedWh = 0, 0, 0
+			state.MeterCutoff = c.End
+		}
+		advance(&state, p.Tank, now, until)
 	}
-	advance(&state, p.Tank, now, until)
 	// Process cutoffs first. If one closed before a report was applied,
 	// the physical estimate already covers the entire interval.
 	if liters := state.ReportedLiters - state.AppliedLiters; liters > 0 {
@@ -167,4 +172,39 @@ func uncertainty(a analysis, anchor time.Time) string {
 		}
 	}
 	return ""
+}
+
+// advanceMetered uses only observed heating. A physical cutoff anchors the live
+// estimate and settles all preceding draws, including provisional reports.
+func advanceMetered(state *store.Estimate, tk tank.Params, a analysis, now time.Time) {
+	for _, c := range a.cycles {
+		if c.EndedByCutoff && c.End.After(state.MeterCutoff) && !c.End.Before(state.At) {
+			state.At, state.MeterCutoff, state.LastCutoff = c.End, c.End, c.End
+			state.TankC = tk.CutoffC
+			state.AppliedLiters, state.ReportedLiters, state.AppliedWh = 0, 0, 0
+		}
+	}
+	for i, sample := range a.samples {
+		end := now
+		if i+1 < len(a.samples) {
+			end = a.samples[i+1].At
+		}
+		if !end.After(state.At) {
+			continue
+		}
+		if state.At.Before(sample.At) {
+			advance(state, tk, sample.At, time.Time{})
+		}
+		if sample.On && sample.PowerW > CycleThresholdW {
+			until := sample.At.Add(MaxSampleGap)
+			if end.Before(until) {
+				until = end
+			}
+			if until.After(state.At) {
+				state.TankC = tk.Step(state.TankC, sample.PowerW, until.Sub(state.At))
+				state.At = until
+			}
+		}
+		advance(state, tk, end, time.Time{})
+	}
 }

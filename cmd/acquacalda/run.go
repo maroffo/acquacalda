@@ -1,5 +1,5 @@
 // ABOUTME: The run command: collector of plug samples, evaluator every 5 minutes, local API, graceful shutdown
-// ABOUTME: Dry run only: the collector and evaluator get a read-only plug that has no way to switch the relay
+// ABOUTME: Only a persisted one-shot trial receives a separate relay controller.
 
 package main
 
@@ -42,7 +42,7 @@ func cmdRun(ctx context.Context, e env, args []string) error {
 		return err
 	}
 	if cfg.Mode != config.ModeDryRun {
-		return fmt.Errorf("modalità %q non disponibile: in questa fase il servizio funziona solo in dry run, imposta \"mode\": %q",
+		return fmt.Errorf("modalità %q non disponibile: il controllo permanente è disabilitato, imposta \"mode\": %q",
 			cfg.Mode, config.ModeDryRun)
 	}
 
@@ -64,6 +64,10 @@ func cmdRun(ctx context.Context, e env, args []string) error {
 	if err != nil {
 		return err
 	}
+	trial, err := st.Trial(ctx)
+	if err != nil {
+		return err
+	}
 	ln, err := net.Listen("tcp", cfg.Listen)
 	if err != nil {
 		return fmt.Errorf("API: %w", err)
@@ -72,9 +76,15 @@ func cmdRun(ctx context.Context, e env, args []string) error {
 	ctx, stop := signal.NotifyContext(ctx, syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 	log := slog.New(slog.NewTextHandler(e.stderr, nil))
-	log.Info("acquacalda in dry run", "api", "http://"+ln.Addr().String(), "poll", cfg.Plug.PollInterval)
+	log.Info("acquacalda", "prova", trial.Phase, "api", "http://"+ln.Addr().String(), "poll", cfg.Plug.PollInterval)
 	svc := newService(cfg, st, weather, key, e, log)
 	svc.apiToken = token
+	if trial.Phase != "" {
+		svc.trial = &trialController{state: trial, cfg: cfg, db: st, now: e.now, loc: e.loc, log: log}
+		if trial.Phase != store.Finished {
+			svc.trial.plug = meross.New(cfg.Plug.Host, key, cfg.Plug.Timeout)
+		}
+	}
 	return svc.serve(ctx, ln)
 }
 
@@ -107,6 +117,7 @@ func (p readOnlyPlug) Electricity(ctx context.Context) (meross.Reading, error) {
 
 // service is the dry-run service: collector, evaluator and API over one store.
 type service struct {
+	trial     *trialController
 	apiToken  string
 	cfg       config.Config
 	store     *store.Store
@@ -127,7 +138,7 @@ func (s *service) serve(ctx context.Context, ln net.Listener) error {
 
 	cache := &engine.Cache{}
 	kick := make(chan struct{}, 1)
-	srv := api.New(api.Options{
+	opts := api.Options{
 		Token:    s.apiToken,
 		Config:   s.cfg,
 		Store:    s.store,
@@ -142,7 +153,12 @@ func (s *service) serve(ctx context.Context, ln net.Listener) error {
 			}
 		},
 		Log: s.log,
-	}).HTTPServer()
+	}
+	if s.trial != nil {
+		opts.Trial = s.trial.snapshot
+		opts.StopTrial = s.trial.stop
+	}
+	srv := api.New(opts).HTTPServer()
 
 	// The first evaluation waits for the collector's first read, so that after a downtime it
 	// does not judge the decision on the old samples alone.
@@ -197,7 +213,7 @@ func (s *service) collect(ctx context.Context, firstRead, changed chan<- struct{
 		}
 		x, ok := s.sample(ctx)
 		if ok {
-			if !stale && x.On == last.On && (x.PowerW > engine.CycleThresholdW) == (last.PowerW > engine.CycleThresholdW) && x.At.Sub(last.At) <= engine.MaxSampleGap {
+			if (s.trial == nil || s.trial.snapshot().Phase == store.Finished) && !stale && x.On == last.On && (x.PowerW > engine.CycleThresholdW) == (last.PowerW > engine.CycleThresholdW) && x.At.Sub(last.At) <= engine.MaxSampleGap {
 				last = x
 				continue
 			}
@@ -253,7 +269,7 @@ func (s *service) evaluate(ctx context.Context, cache *engine.Cache, kick, first
 	report := true
 	for {
 		now := s.now()
-		s.updateCurrent(ctx, cache, d, now)
+		s.evaluateControl(ctx, cache, d, now)
 		if report {
 			res, err := engine.Evaluate(ctx, d, now.Add(-s.window), now.Add(time.Second), now, nil)
 			if err != nil {
@@ -270,8 +286,16 @@ func (s *service) evaluate(ctx context.Context, cache *engine.Cache, kick, first
 		if dec := cache.Current(); dec != nil && !dec.ExtraBoundary.IsZero() {
 			boundary = time.After(dec.ExtraBoundary.Sub(s.now()))
 		}
+		var expiry <-chan time.Time
+		if s.trial != nil {
+			if tr := s.trial.snapshot(); tr.Phase == store.Active {
+				expiry = time.After(max(time.Second, tr.End().Sub(s.now())))
+			}
+		}
 		report = true
 		select {
+		case <-expiry:
+			report = false
 		case <-ctx.Done():
 			return
 		case <-t.C:
@@ -291,6 +315,13 @@ func (s *service) updateCurrent(ctx context.Context, cache *engine.Cache, d engi
 		s.fail(ctx, now, "lettura della stima", err)
 		return
 	}
+	// Anchor the first live estimate to the verified physical cutoff. Never
+	// use heat previously credited to the simulated tank to switch the relay.
+	if d.Config.Mode == config.ModeLive && !prior.At.After(s.trial.snapshot().Started) && !prior.MeterCutoff.IsZero() {
+		prior.At, prior.LastCutoff = prior.MeterCutoff, prior.MeterCutoff
+		prior.TankC, prior.On = d.Config.Tank.CutoffC, false
+		prior.AppliedWh, prior.AppliedLiters = 0, 0
+	}
 	dec, next, err := engine.Current(ctx, d, now.Add(-s.window), now, prior, s.evalEvery)
 	if err != nil {
 		cache.SetCurrent(nil)
@@ -301,7 +332,7 @@ func (s *service) updateCurrent(ctx context.Context, cache *engine.Cache, d engi
 		s.log.Error("decisione non salvata: i campioni della presa si sono fermati", "adesso", now)
 	} else if dec != nil {
 		err = s.store.InsertDecision(ctx, store.Decision{
-			At: dec.At, Mode: string(config.ModeDryRun), DesiredOn: dec.On, Reason: dec.Reason,
+			At: dec.At, Mode: string(d.Config.Mode), DesiredOn: dec.On, Reason: dec.Reason,
 			TankC: dec.TankC, RequiredC: dec.RequiredC, Showers: dec.Showers, Floor: &dec.Need, Estimate: &next,
 		})
 		if err != nil {
@@ -322,5 +353,17 @@ func (s *service) fail(ctx context.Context, at time.Time, what string, err error
 	s.log.Warn(msg)
 	if err := s.store.LogError(ctx, at, msg); err != nil {
 		s.log.Error("registro degli errori", "err", err)
+	}
+}
+
+func (s *service) evaluateControl(ctx context.Context, cache *engine.Cache, d engine.Deps, now time.Time) {
+	if s.trial != nil && s.trial.snapshot().Phase == store.Active {
+		d.Config.Mode = config.ModeLive
+	}
+	s.updateCurrent(ctx, cache, d, now)
+	if s.trial != nil {
+		if err := s.trial.step(ctx, cache.Current()); err != nil {
+			s.fail(ctx, now, "controllo della prova", err)
+		}
 	}
 }

@@ -127,6 +127,12 @@ public struct Client: Sendable {
         guard receipt.count == 0 else { throw ClientError.invalidReply }
     }
 
+    public func stopTrial() async throws {
+        struct Receipt: Decodable { let stopping: Bool }
+        let receipt: Receipt = try await request("trial/stop", method: "POST")
+        guard receipt.stopping else { throw ClientError.invalidReply }
+    }
+
     public func heatNow() async throws -> Date {
         struct Override: Decodable { let end: Date }
         let reply: Override = try await request("heat-now", method: "POST")

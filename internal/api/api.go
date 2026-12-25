@@ -66,15 +66,17 @@ type Weather interface {
 
 // Options configure a Server.
 type Options struct {
-	Token    string // shared bearer credential, required for every route
-	Config   config.Config
-	Store    Store
-	Weather  Weather          // nil: no outdoor temperature or weather; the inlet is the configured fallback
-	Cache    *engine.Cache    // the latest evaluation, kept by the evaluator loop
-	Now      func() time.Time // nil: time.Now
-	Location *time.Location   // wall clock of the schedule and of "today"; nil: time.Local
-	Changed  func()           // called after a write that changes the decision; may be nil
-	Log      *slog.Logger     // nil: slog.Default()
+	Trial     func() store.Trial
+	StopTrial func(context.Context) error
+	Token     string // shared bearer credential, required for every route
+	Config    config.Config
+	Store     Store
+	Weather   Weather          // nil: no outdoor temperature or weather; the inlet is the configured fallback
+	Cache     *engine.Cache    // the latest evaluation, kept by the evaluator loop
+	Now       func() time.Time // nil: time.Now
+	Location  *time.Location   // wall clock of the schedule and of "today"; nil: time.Local
+	Changed   func()           // called after a write that changes the decision; may be nil
+	Log       *slog.Logger     // nil: slog.Default()
 }
 
 // Server is the HTTP API.
@@ -103,6 +105,7 @@ func New(o Options) *Server {
 		o.Cache = &engine.Cache{}
 	}
 	s := &Server{o: o, mux: http.NewServeMux(), reportSlot: make(chan struct{}, 1)}
+	s.route("/v1/trial/stop", http.MethodPost, s.stopTrial)
 	s.route("/v1/status", http.MethodGet, s.status)
 	s.route("/v1/forecast", http.MethodGet, s.forecast)
 	s.route("/v1/cycles", http.MethodGet, s.cycles)
@@ -213,6 +216,7 @@ type HomeSetting struct {
 
 // Status is the body of GET /v1/status.
 type Status struct {
+	Trial      *TrialStatus      `json:"trial,omitempty"`
 	AtHome     HomeSetting       `json:"at_home"`
 	Extra      *schedule.Extra   `json:"extra,omitempty"`
 	Mode       string            `json:"mode"`
@@ -240,10 +244,37 @@ type EvaluationStatus struct {
 	Decision   *engine.Decision `json:"decision"`
 }
 
+type TrialStatus struct {
+	Phase   string    `json:"phase"`
+	Note    string    `json:"note,omitempty"`
+	Started time.Time `json:"started,omitzero"`
+	End     time.Time `json:"end,omitzero"`
+}
+
+func (s *Server) stopTrial(w http.ResponseWriter, r *http.Request) {
+	if s.o.StopTrial == nil {
+		writeError(w, http.StatusConflict, "nessuna prova in corso")
+		return
+	}
+	if err := s.o.StopTrial(r.Context()); err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	s.o.Changed()
+	writeJSON(w, http.StatusOK, map[string]bool{"stopping": true})
+}
+
 func (s *Server) status(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	now := s.o.Now()
 	out := Status{Mode: string(s.o.Config.Mode), Now: now}
+	if s.o.Trial != nil {
+		x := s.o.Trial()
+		out.Trial = &TrialStatus{Phase: x.Phase, Started: x.Started, End: x.End(), Note: x.Note}
+		if x.Phase == store.Active || x.Phase == store.Returning {
+			out.Mode = string(config.ModeLive)
+		}
+	}
 
 	on, end, err := s.o.Store.AtHome(ctx, now)
 	if err != nil {

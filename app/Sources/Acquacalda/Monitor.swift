@@ -20,6 +20,30 @@ final class Monitor {
     private(set) var authenticationFailed = false
     private(set) var busy = false
     var showerReport: ReportInterval?
+    var confirmingStop = false
+    var canCommand: Bool { status?.canCommand == true }
+    var controlNote: String {
+        guard let status else { return "Stato della presa non disponibile." }
+        switch status.trial?.phase {
+        case "waiting":
+            if status.trial?.note == "timers" { return "Timer da verificare. Controllo reale in attesa." }
+            return "Al prossimo stacco verificato inizierà la prova reale di 15 giorni."
+        case "active":
+            if status.trial?.note == "gap" { return "Controllo sospeso fino a un nuovo stacco verificato." }
+            return "Il programma comanda la presa. Segnala le docce appena fatte."
+        case "returning": return "Fine prova in corso. Verifica della presa."
+        case "finished":
+            switch status.trial?.note {
+            case "manual_off": return "Prova terminata per spegnimento esterno. I timer restano attivi."
+            case "check_relay", "unconfirmed": return "Prova terminata. Controlla lo stato della presa."
+            case "timers": return "Prova terminata. Verifica i timer sulla presa."
+            case "no_cutoff": return "Prova scaduta senza uno stacco verificato."
+            default: return "Prova terminata. Controllo restituito al termostato."
+            }
+        default: return "In dry run cambia solo la simulazione. La presa resta invariata."
+        }
+    }
+
     var homeEditor: Date?
     private(set) var login = false
     private(set) var loginNote: String?
@@ -80,6 +104,7 @@ final class Monitor {
         guard request == revision else { return }
         authenticationFailed = denied
         status = latest
+        if latest?.canStop != true { confirmingStop = false }
         offline = latest == nil
         await notifications.observe(online: !offline, decision: decision)
     }
@@ -144,15 +169,24 @@ final class Monitor {
         }
     }
 
+    func stopTrial() {
+        guard status?.canStop == true else { return }
+        confirmingStop = false
+        command {
+            try await self.client.stopTrial()
+            return "Arresto richiesto."
+        }
+    }
+
     func heat() {
         command {
             let end = try await self.client.heatNow()
-            return "Simulazione attiva fino alle " + end.formatted(date: .omitted, time: .shortened)
+            return "Richiesta salvata fino alle " + end.formatted(date: .omitted, time: .shortened)
         }
     }
 
     private func command(_ action: @escaping @MainActor () async throws -> String) {
-        guard !busy, status?.mode == "dry-run" else { return }
+        guard !busy, canCommand else { return }
         busy = true
         feedback = nil
         Task {

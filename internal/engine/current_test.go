@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/maroffo/acquacalda/internal/config"
 	"github.com/maroffo/acquacalda/internal/store"
 )
 
@@ -228,5 +229,33 @@ func TestCurrentShowerRespectsReserveAndClosedInterval(t *testing.T) {
 	_, got := r.current(cutoff, pending)
 	if got != want {
 		t.Fatalf("closed interval charged twice: %+v, want %+v", got, want)
+	}
+}
+
+func TestLiveUsesMeasuredHeatAndPhysicalCutoff(t *testing.T) {
+	r := newLiveReplay(t, liveTrace(3200), 0.85)
+	r.deps.Config.Mode = config.ModeLive
+	now := drawTime.Add(10 * time.Minute)
+	_, s := r.current(now, store.Estimate{})
+	s.TankC, s.On = 60, false
+	next := now.Add(5 * time.Minute)
+	_, after := r.current(next, s)
+	if after.TankC <= 60 {
+		t.Fatal("actual power must count even without a command")
+	}
+	s.On = true
+	_, same := r.current(next, s)
+	if after.TankC != same.TankC {
+		t.Fatal("command credited as metered heat")
+	}
+	after.ReportedLiters = 65
+	_, debit := r.current(next, after)
+	if debit.TankC >= after.TankC {
+		t.Fatal("missing debit")
+	}
+	end := r.full.Cycles[1].End
+	_, settled := r.current(end, debit)
+	if settled.TankC != r.deps.Config.Tank.CutoffC || !settled.LastCutoff.Equal(end) || settled.ReportedLiters != 0 {
+		t.Fatal(settled)
 	}
 }

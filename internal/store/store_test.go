@@ -710,3 +710,48 @@ func TestCompletedShowerCheckpoint(t *testing.T) {
 		t.Fatal("report crossed cutoff", err)
 	}
 }
+
+func TestTrialIsOneShot(t *testing.T) {
+	ctx := t.Context()
+	file := filepath.Join(t.TempDir(), "trial.sqlite")
+	s, err := Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if x, err := s.Trial(ctx); err != nil || x.Phase != "" {
+		t.Fatal(x, err)
+	}
+	if err := s.ArmTrial(ctx, t0); err != nil {
+		t.Fatal(err)
+	}
+	x, err := s.Trial(ctx)
+	if err != nil || x.Phase != Waiting || !x.Requested.Equal(t0) {
+		t.Fatal(x, err)
+	}
+	x.Started, x.Phase, x.Off, x.Pending = at(10), Active, true, true
+	if err := s.SaveTrial(ctx, x); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if s.ArmTrial(ctx, at(12)) == nil {
+		t.Fatal("trial extended")
+	}
+	y, err := s.Trial(ctx)
+	if err != nil || !y.Off || !y.Pending || !y.End().Equal(at(10).Add(360*time.Hour)) {
+		t.Fatal(y, err)
+	}
+	y.Phase = Finished
+	if err := s.SaveTrial(ctx, y); err != nil {
+		t.Fatal(err)
+	}
+	if s.ArmTrial(ctx, at(30)) == nil || s.SaveTrial(ctx, x) == nil {
+		t.Fatal("trial resumed")
+	}
+}

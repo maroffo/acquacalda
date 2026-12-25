@@ -34,7 +34,7 @@ struct ShowerManager: View {
     let monitor: Monitor
     @Bindable var model: ShowerManagerModel
 
-    private var disabled: Bool { monitor.busy || monitor.status?.mode != "dry-run" }
+    private var disabled: Bool { monitor.busy || !monitor.canCommand }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -74,7 +74,7 @@ struct ShowerManager: View {
             } else {
                 ProgressView("Carico le fasce…").controlSize(.small)
             }
-            Text("Solo simulazione. Il calendario resta invariato.").font(.callout).foregroundStyle(.secondary)
+            Text("Le modifiche lasciano invariato il calendario.").font(.callout).foregroundStyle(.secondary)
             Button("Indietro") { monitor.showerManager = nil }.keyboardShortcut(.cancelAction)
         }
         .task(id: monitor.status?.now) {
@@ -173,7 +173,7 @@ struct ShowerManager: View {
             } else {
                 ProgressView("Calcolo in corso…").controlSize(.small)
             }
-            Text("Solo simulazione. Puoi ripristinare la modifica fino alla scadenza.")
+            Text("Puoi ripristinare la modifica fino alla scadenza.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Button("Indietro") {

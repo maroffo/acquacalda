@@ -393,3 +393,27 @@ private func decision(stale: Bool = false, need: Int = 2, showers: String = "1.9
     let changed = Client(token: { "" }) { _ in (Data(), 409) }
     await #expect(throws: ClientError.http(409)) { try await changed.reportShower(.quick, in: interval) }
 }
+
+@Test func boundedTrial() async throws {
+    func status(_ mode: String, _ trial: String = "null") throws -> Status {
+        try Client.decode(Status.self, from: Data("""
+        {"now":"\(stamp)","mode":"\(mode)","today":{},"trial":\(trial)}
+        """.utf8))
+    }
+    #expect(try status("dry-run").canCommand)
+    #expect(try !status("live").canCommand)
+    let waiting = try status("dry-run", #"{"phase":"waiting"}"#)
+    #expect(waiting.canStop && waiting.badge == "IN ATTESA")
+    let live = try status("live", #"{"phase":"active","end":"1970-01-16T00:00:00Z"}"#)
+    #expect(live.canCommand && live.canStop && live.badge == "PROVA LIVE")
+    #expect(try !status("live", #"{"phase":"returning"}"#).canCommand)
+    #expect(try !status("dry-run", #"{"phase":"finished"}"#).canStop)
+    let client = Client(token: { "" }) { request in
+        #expect(request.url?.path == "/v1/trial/stop")
+        #expect(request.httpMethod == "POST")
+        return (Data(#"{"stopping":true}"#.utf8), 200)
+    }
+    try await client.stopTrial()
+    let bad = Client(token: { "" }) { _ in (Data(#"{"stopping":false}"#.utf8), 200) }
+    await #expect(throws: ClientError.invalidReply) { try await bad.stopTrial() }
+}
