@@ -51,11 +51,20 @@ private struct Controls: View {
             HStack {
                 Text("Acquacalda").font(.headline)
                 Spacer()
-                Text("DRY RUN").font(.caption.bold()).tracking(1)
+                Text(monitor.status?.badge ?? "OFFLINE").font(.caption.bold()).tracking(1)
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.secondary.opacity(0.13), in: Capsule())
             }
-            if let interval = monitor.showerReport {
+            if monitor.confirmingStop {
+                Text("Terminare la prova?").font(.headline)
+                Text("Se la presa è stata spenta da Acquacalda, verrà riaccesa per lasciare il controllo al termostato. La prova non ripartirà.")
+                    .fixedSize(horizontal: false, vertical: true)
+                HStack {
+                    Button("Indietro") { monitor.confirmingStop = false }
+                    Spacer()
+                    Button("Termina prova", action: monitor.stopTrial)
+                }
+            } else if let interval = monitor.showerReport {
                 ShowerReportEditor(monitor: monitor, interval: interval)
             } else if let day = monitor.homeEditor {
                 HomeEditor(monitor: monitor, day: day)
@@ -64,6 +73,18 @@ private struct Controls: View {
             } else if let manager = monitor.showerManager {
                 ShowerManager(monitor: monitor, model: manager)
             } else {
+                if monitor.status?.canStop == true {
+                    HStack {
+                        if let end = monitor.status?.trial?.end {
+                            Text("Fino al \(end, format: .dateTime.day().month(.abbreviated).hour().minute())")
+                        } else {
+                            Text("Prova di 15 giorni")
+                        }
+                        Spacer()
+                        Button("Termina…") { monitor.confirmingStop = true }
+                            .disabled(monitor.busy)
+                    }
+                }
                 summary
                 Divider()
                 Group {
@@ -114,8 +135,8 @@ private struct Controls: View {
                     }
                     .controlSize(.large)
                 }
-                .disabled(monitor.busy || monitor.status?.mode != "dry-run")
-                Text("In dry run cambia solo la simulazione. La presa resta invariata.")
+                .disabled(monitor.busy || !monitor.canCommand)
+                Text(monitor.controlNote)
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if let feedback = monitor.feedback { Text(feedback).font(.callout) }
                 Divider()
@@ -150,12 +171,16 @@ private struct Controls: View {
     @ViewBuilder private var summary: some View {
         if let status = monitor.status {
             if let d = monitor.decision {
-                Text("Stima corrente · serbatoio simulato").foregroundStyle(.secondary)
+                Text(status.mode == "live" ? "Temperatura stimata · senza sonda" : "Stima corrente · serbatoio simulato").foregroundStyle(.secondary)
                 HStack(alignment: .firstTextBaseline) {
                     Text(d.tankC.map { "\(Int($0.rounded())) °C" } ?? "n.d.")
                         .font(.system(size: 30, weight: .medium, design: .rounded))
                     Spacer()
-                    Text(d.on ? "Riscaldamento" : "In pausa").font(.headline)
+                    if status.mode == "live", let plug = status.plug {
+                        Text(plug.on ? "Presa accesa" : "Presa spenta").font(.headline)
+                    } else {
+                        Text(d.on ? "Riscaldamento" : "In pausa").font(.headline)
+                    }
                 }
                 if let liters = d.reportedLiters, liters > 0 {
                     Label("\(liters) L segnalati · stima provvisoria", systemImage: "drop")
@@ -197,7 +222,7 @@ private struct HomeEditor: View {
 
     var body: some View {
         let start = Calendar.current.startOfDay(for: Date())
-        let unavailable = monitor.busy || monitor.status?.mode != "dry-run" || monitor.status?.atHome == nil
+        let unavailable = monitor.busy || !monitor.canCommand || monitor.status?.atHome == nil
         Text("A casa fino al…").font(.title2.bold())
         Text("Scegli l’ultimo giorno incluso. La fascia di risparmio diurna riprenderà dal giorno successivo.")
             .font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -255,7 +280,7 @@ private struct ShowerReportEditor: View {
                 .padding(.horizontal, 6)
             }
             .controlSize(.large)
-            .disabled(monitor.busy || changed || monitor.status?.mode != "dry-run")
+            .disabled(monitor.busy || changed || !monitor.canCommand)
         }
         if changed {
             Text("Stima cambiata o non disponibile. Torna indietro e controlla i dati.")
@@ -263,7 +288,7 @@ private struct ShowerReportEditor: View {
         } else if let feedback = monitor.feedback {
             Text(feedback).font(.callout)
         }
-        Text("Il recupero segue la riserva prevista. In dry run la presa resta invariata.")
+        Text("Il recupero segue la riserva prevista. " + monitor.controlNote)
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         Button("Indietro") { monitor.showerReport = nil }.disabled(monitor.busy)
     }

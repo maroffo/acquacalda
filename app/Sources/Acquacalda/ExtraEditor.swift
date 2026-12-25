@@ -75,7 +75,7 @@ struct ExtraEditor: View {
             } else {
                 ProgressView("Calcolo in corso…").controlSize(.small)
             }
-            Text("Solo simulazione per 2 ore dall’orario scelto. La presa resta invariata.")
+            Text("La riserva extra dura 2 ore dall’orario scelto.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 Button("Indietro", action: close).keyboardShortcut(.cancelAction)
@@ -86,7 +86,7 @@ struct ExtraEditor: View {
                     close()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(plan?.canReserve != true || monitor.busy || monitor.status?.mode != "dry-run")
+                .disabled(plan?.canReserve != true || monitor.busy || !monitor.canCommand)
             }
         }
         .fixedSize(horizontal: false, vertical: true)

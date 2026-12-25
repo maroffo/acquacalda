@@ -5,6 +5,29 @@ import Foundation
 
 public struct Status: Decodable, Sendable {
     public let mode: String
+    public let trial: Trial?
+
+    public struct Trial: Decodable, Sendable {
+        public let phase: String
+        public let note: String?
+        public let started, end: Date?
+    }
+
+    public var canStop: Bool { trial?.phase == "waiting" || trial?.phase == "active" }
+    public var canCommand: Bool {
+        if mode == "dry-run" { return trial == nil || trial?.phase == "finished" || trial?.phase == "waiting" }
+        return mode == "live" && trial?.phase == "active" && (trial?.end ?? .distantPast) > now
+    }
+
+    public var badge: String {
+        switch trial?.phase {
+        case "waiting": "IN ATTESA"
+        case "active": trial?.note == "gap" ? "SOSPESA" : "PROVA LIVE"
+        case "returning": "ARRESTO"
+        default: mode == "dry-run" ? "DRY RUN" : "VERIFICA"
+        }
+    }
+
     public let now: Date
     public let atHome: HomeSetting?
     public let extra: ExtraReservation?
