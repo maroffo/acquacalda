@@ -1,8 +1,8 @@
 // ABOUTME: Entry point of the acquacalda command: dispatches run, import-logger, import-calendar and replay
 // ABOUTME: Usage and messages are in Italian; flag and argument errors exit 2, failures exit 1
 
-// Command acquacalda decides when to heat an electric water heater on a Meross plug. In this
-// phase it only runs in dry run: it reads the plug, never switches it.
+// Command acquacalda decides when to heat an electric water heater on a Meross plug. Only an
+// explicitly armed field trial can switch the relay.
 package main
 
 import (
@@ -21,7 +21,9 @@ import (
 const usage = `uso: acquacalda <comando> [opzioni]
 
 comandi:
-  run                       raccoglie i dati della presa, calcola le decisioni in dry run e serve l'API locale
+  run                       raccoglie i dati della presa, calcola le decisioni e serve l'API locale
+  trial-start -confirm-15-days
+                            autorizza una singola prova reale di 15 giorni
   import-logger <db>        importa i campioni del vecchio registratore (sola lettura sul file)
   import-calendar <file>    importa gli eventi di un file JSON {"events":[{"title","start","end"}]}
   replay [-from] [-to] [-json]
@@ -52,6 +54,8 @@ func cli(ctx context.Context, e env, args []string) int {
 	}
 	var err error
 	switch args[0] {
+	case "trial-start":
+		err = cmdTrial(ctx, e, args)
 	case "run":
 		err = cmdRun(ctx, e, args[1:])
 	case "import-logger":
