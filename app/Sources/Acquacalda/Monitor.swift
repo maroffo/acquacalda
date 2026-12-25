@@ -19,6 +19,7 @@ final class Monitor {
     private(set) var offline = false
     private(set) var authenticationFailed = false
     private(set) var busy = false
+    var showerReport: ReportInterval?
     var homeEditor: Date?
     private(set) var login = false
     private(set) var loginNote: String?
@@ -81,6 +82,20 @@ final class Monitor {
         status = latest
         offline = latest == nil
         await notifications.observe(online: !offline, decision: decision)
+    }
+
+    func beginReport() {
+        feedback = nil
+        showerReport = decision?.reportInterval
+    }
+
+    func reportShower(_ size: ShowerSize, in interval: ReportInterval) {
+        guard interval == showerReport, interval == decision?.reportInterval else { return }
+        command {
+            try await self.client.reportShower(size, in: interval)
+            self.showerReport = nil
+            return "Doccia da \(size.rawValue) L segnalata."
+        }
     }
 
     func editHome() {
@@ -146,7 +161,12 @@ final class Monitor {
                 forecast.showCurrent()
                 try await Task.sleep(for: .seconds(1))
             } catch ClientError.http(409) {
-                feedback = "Il programma è cambiato. Riapri Gestisci docce."
+                if showerReport != nil {
+                    showerReport = nil
+                    feedback = "Stacco o totale cambiato. Controlla le docce già segnalate."
+                } else {
+                    feedback = "Il programma è cambiato. Riapri Gestisci docce."
+                }
             } catch ClientError.http(422) {
                 feedback = "Stima cambiata. Verifica di nuovo la riserva."
             } catch {

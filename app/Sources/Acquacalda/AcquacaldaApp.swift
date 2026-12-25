@@ -55,7 +55,9 @@ private struct Controls: View {
                     .padding(.horizontal, 8).padding(.vertical, 4)
                     .background(.secondary.opacity(0.13), in: Capsule())
             }
-            if let day = monitor.homeEditor {
+            if let interval = monitor.showerReport {
+                ShowerReportEditor(monitor: monitor, interval: interval)
+            } else if let day = monitor.homeEditor {
                 HomeEditor(monitor: monitor, day: day)
             } else if let editor = monitor.extraEditor {
                 ExtraEditor(monitor: monitor, model: editor) { monitor.extraEditor = nil }
@@ -91,6 +93,12 @@ private struct Controls: View {
                         }
                         Text(extraInterval(x.start, x.end)).font(.callout)
                     }
+                    Button(action: monitor.beginReport) {
+                        Label("Ho fatto una doccia…", systemImage: "drop")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .controlSize(.large)
+                    .disabled(monitor.decision?.reportInterval == nil)
                     Button {
                         monitor.showerManager = ShowerManagerModel()
                     } label: {
@@ -133,7 +141,7 @@ private struct Controls: View {
 
     private func uncertaintyMessage(_ reason: String?) -> String {
         switch reason {
-        case "heating": "Ciclo in corso. Il prelievo sarà stimato allo stacco del termostato."
+        case "heating": "Ciclo in corso. La stima verrà aggiornata allo stacco del termostato."
         case "off": "Presa spenta. I prelievi possono passare inosservati."
         default: "Letture incomplete. In attesa del prossimo stacco del termostato."
         }
@@ -148,6 +156,10 @@ private struct Controls: View {
                         .font(.system(size: 30, weight: .medium, design: .rounded))
                     Spacer()
                     Text(d.on ? "Riscaldamento" : "In pausa").font(.headline)
+                }
+                if let liters = d.reportedLiters, liters > 0 {
+                    Label("\(liters) L segnalati · stima provvisoria", systemImage: "drop")
+                        .font(.callout)
                 }
                 if d.stale {
                     Label("Decisione non aggiornata", systemImage: "clock")
@@ -207,5 +219,52 @@ private struct HomeEditor: View {
                 .buttonStyle(.borderedProminent)
                 .disabled(unavailable || day < start)
         }
+    }
+}
+
+private struct ShowerReportEditor: View {
+    let monitor: Monitor
+    let interval: ReportInterval
+
+    private func title(_ size: ShowerSize) -> String {
+        switch size {
+        case .quick: "Veloce"
+        case .standard: "Normale"
+        case .long: "Lunga"
+        }
+    }
+
+    var body: some View {
+        let changed = monitor.decision?.reportInterval != interval
+        Text("Ho fatto una doccia").font(.title2.bold())
+        Text("Ultimo stacco · \(interval.meterCutoff, format: .dateTime.day().month(.abbreviated).hour().minute())")
+        if interval.previousLiters > 0 {
+            Text("Già segnalati da allora · \(interval.previousLiters) L").bold()
+        }
+        Text("Scegli il consumo di una doccia fatta dopo l’ultimo stacco. La stima si correggerà al prossimo stacco.")
+            .font(.callout).fixedSize(horizontal: false, vertical: true)
+        ForEach(ShowerSize.allCases, id: \.rawValue) { size in
+            Button {
+                monitor.reportShower(size, in: interval)
+            } label: {
+                HStack {
+                    Text(title(size))
+                    Spacer()
+                    Text("\(size.rawValue) L").monospacedDigit()
+                }
+                .padding(.horizontal, 6)
+            }
+            .controlSize(.large)
+            .disabled(monitor.busy || changed || monitor.status?.mode != "dry-run")
+        }
+        if changed {
+            Text("Stima cambiata o non disponibile. Torna indietro e controlla i dati.")
+                .font(.callout).fixedSize(horizontal: false, vertical: true)
+        } else if let feedback = monitor.feedback {
+            Text(feedback).font(.callout)
+        }
+        Text("Il recupero segue la riserva prevista. In dry run la presa resta invariata.")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Button("Indietro") { monitor.showerReport = nil }.disabled(monitor.busy)
     }
 }
