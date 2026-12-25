@@ -42,6 +42,7 @@ Tabella in sola aggiunta.
 | 22 | A casa con scadenza | Leggere lo stato dal servizio al posto della preferenza locale della decisione 17. Accettare un ultimo giorno facoltativo e incluso. | Il menu riflette anche le modifiche da altri client e la fine automatica. | - |
 | 23 | Ritorno al programma ordinario | Salvare nello stesso aggiornamento l’attivazione e una disattivazione alla mezzanotte locale successiva. | Lo storico e la previsione condividono la scadenza anche a servizio fermo, senza un timer nell’app. | - |
 | 24 | Ho fatto una doccia | Sottrarre subito il calore di 40, 65 o 85 L di acqua miscelata, secondo la scelta nel menu. Correggere la stima al prossimo stacco fisico. | Il recupero segue la riserva prevista senza cambiare le prenotazioni. Lo stacco e il totale precedente proteggono dai doppi invii. | - |
+| 25 | Prova reale a tempo | Mostrare fase, scadenza, stato del relè e comando di arresto con conferma. | Distinguere il programma richiesto dall’alimentazione reale e consentire il ritorno al termostato. | - |
 
 ## Architettura
 
@@ -63,6 +64,7 @@ Tabella in sola aggiunta.
 - [x] 7. Bundle di rilascio firmato ad hoc e avviato da `app/dist`. Verificati il permesso e l’arrivo di eventi nel database locale. README aggiornato.
 - [x] 8. Aggiunta la data facoltativa ad A casa. Verificati la modifica, la cancellazione, il riavvio e il ritorno al programma ordinario nella previsione.
 - [x] 9. Aggiunta la segnalazione di una doccia appena fatta. Verificati la somma di più segnalazioni, la ripresa al riavvio e il conguaglio allo stacco.
+- [x] 10. Collegati il menu e i comandi alla prova di 15 giorni. Verificati lo stato di attesa e la presentazione della scadenza.
 
 ## Verifica
 
@@ -84,6 +86,8 @@ prima di dichiararla finita.
 | Prova minima per chiudere | `make check`, `swift test`, app provata dal vivo |
 
 ## Surprises & Discoveries
+
+- La modalità di base rimane dry run durante l’attesa. Per mostrare correttamente la prova e permetterne l’annullamento prima del primo comando occorre leggere anche la fase.
 
 - Una segnalazione può arrivare mentre il servizio calcola la decisione o chiude il ciclo. Il totale segnalato e i litri già conteggiati vanno salvati separatamente. Se il serbatoio raggiunge la temperatura di ingresso, si corregge solo il calore effettivamente sottratto.
 
@@ -130,3 +134,10 @@ Superati i controlli Go e 25 test Swift. Verificati la firma e l’avvio
 del bundle e, con dati sintetici, il menu chiaro e la scelta dei litri in
 modalità scura. Il servizio aggiornato risponde in dry run. Nessuna doccia
 di prova registrata sul servizio locale e nessun comando alla presa.
+
+### Prova reale
+
+Il menu distingue l’attesa, il controllo attivo, la sospensione e la fine
+della prova. Verificati in una finestra privata il menu chiaro in attesa e
+il menu scuro in attività. Superati 26 test Swift. I dati della prova sono
+trattati nel [piano della fase 3](2026-12-20_acquacalda-fase-3.md).

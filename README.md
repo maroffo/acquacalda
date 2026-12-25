@@ -16,10 +16,10 @@ possibile.
 
 ## Stato
 
-La fase 2 aggiunge l’app per la barra dei menu. Il servizio resta in **dry run**,
-raccoglie i dati e calcola le decisioni senza comandare la presa. Un serbatoio
-“ombra” simulato mostra cosa sarebbe successo. Il comando reale
-della presa arriverà solo dopo aver valutato i risultati del dry run.
+Il servizio parte in **dry run**. Raccoglie i dati e calcola le decisioni
+senza comandare la presa. L’app mostra la stima del serbatoio simulato.
+Una [prova di 15 giorni](#prova-di-15-giorni) autorizzata esplicitamente
+permette al servizio di accendere e spegnere la presa reale.
 
 La [preparazione della fase 3](quality_reports/plans/active/2026-12-20_acquacalda-fase-3.md)
 confronta una presa virtuale con una sonda ideale e simula guasti e riavvii.
@@ -110,11 +110,11 @@ swift test --build-system native --disable-xctest \
 
 Lo script firma il bundle ad hoc e lo lascia in `app/dist`. Apri il bundle per
 ottenere i permessi di macOS. L’app compare nella barra dei menu con una doccia e
-la **stima corrente del serbatoio simulato** arrotondata al grado più vicino
+la **temperatura stimata del serbatoio** arrotondata al grado più vicino
 (`evaluation.decision.tank_c`). Il serbatoio reale è privo di sonda. L’app legge
 lo stato ogni 30 secondi.
 
-Al primo avvio il servizio parte dall’ultimo stacco del termostato osservato negli
+In dry run, al primo avvio il servizio parte dall’ultimo stacco del termostato osservato negli
 ultimi sette giorni. Da lì tiene conto delle dispersioni, del riscaldamento deciso
 in dry run e dei prelievi stimati allo stacco successivo. Ai riavvii riprende dalla
 stima salvata, se risale al massimo a sette giorni prima. Altrimenti cerca di nuovo uno
@@ -143,8 +143,8 @@ e mostra solo le docce richieste finché la stima non torna attendibile.
   annullare una doccia programmata, ripristinarla oppure chiedere docce extra.
 - **Previsioni · 24 ore** mostra temperatura, riserva, accensioni e spesa
   simulate a partire dalla stima corrente.
-- **Scalda adesso** avvia due ore di riscaldamento nella sola simulazione. La presa
-  non riceve comandi.
+- **Scalda adesso** richiede due ore di riscaldamento. Durante la prova
+  attiva il comando può accendere la presa. In dry run agisce sul simulatore.
 - **Apri all’accesso** è attivo per impostazione predefinita. Se macOS richiede
   l’approvazione, controlla Elementi login nelle Impostazioni di Sistema.
 - **Apri grafici** mostra potenza e meteo, serbatoio, calendario e costi per
@@ -181,7 +181,7 @@ Il costo extra indicato nel menu copre invece il periodo fino alla scadenza
 della richiesta. Anticipare il riscaldamento può aumentare la spesa nelle
 prime ore lasciando invariato il totale della giornata.
 
-Il confronto è in sola lettura. Per applicare la modifica alla simulazione,
+Il confronto è in sola lettura. Per applicare la modifica al programma,
 riapri il menu e conferma. **Torna al programma** mostra la previsione aggiornata.
 
 ### Ho fatto una doccia
@@ -194,14 +194,15 @@ più docce dopo lo stacco, segnalale una alla volta. Il menu mostra il totale
 già segnalato.
 
 Il servizio sottrae subito dalla stima il calore corrispondente ai litri
-scelti. Il recupero simulato segue il programma e può attendere se la
+scelti. Il recupero segue il programma e può attendere se la
 riserva è sufficiente. Le prenotazioni restano invariate. Per preparare
 acqua in più per una doccia futura usa **Gestisci docce**.
 
-La stima resta provvisoria fino al prossimo stacco del termostato. A quel
-punto il servizio sostituisce il consumo segnalato con quello ricostruito
+La stima resta provvisoria fino al prossimo stacco del termostato. In dry run,
+a quel punto il servizio sostituisce il consumo segnalato con quello ricostruito
 dalle letture della presa, conservando il riscaldamento già simulato.
-Lo storico continua a usare le sole letture. Se il ciclo è in corso puoi
+Durante la prova reale lo stacco riporta la stima alla temperatura di
+carica configurata. Lo storico continua a usare le sole letture. Se il ciclo è in corso puoi
 segnalare la doccia anche quando il menu indica una riserva incerta.
 
 ### Docce programmate
@@ -227,8 +228,8 @@ a mezzogiorno e a mezzanotte per tenere separate mattina e sera.
   anche dopo il riavvio. Lo storico della simulazione conserva le decisioni
   già prese.
 
-Il calendario resta invariato. Le modifiche agiscono solo sulla simulazione
-e sono indipendenti dalla prenotazione extra.
+Il calendario resta invariato. Le modifiche sono indipendenti dalla prenotazione
+extra e valgono anche durante la prova reale.
 
 ### Docce extra
 
@@ -237,14 +238,14 @@ quindi **Subito** o **Per le…** per un orario nelle prossime 24 ore.
 Il totale si calcola sommando le docce extra alla riserva prevista per l’ora scelta.
 Per esempio, una doccia extra porta la riserva da due a tre oppure da zero a una
 in fascia di risparmio. Se più tardi il programma normale richiede una riserva
-maggiore, prevale quella. Il servizio può anticipare il riscaldamento simulato
+maggiore, prevale quella. Il servizio può anticipare il riscaldamento
 per raggiungere il totale in tempo.
 
 **Conferma** salva un’unica richiesta che dura due ore dall’orario scelto.
 **Sostituisci** la ricalcola e sostituisce quella precedente. **Annulla extra**
 rimuove solo la prenotazione extra. La richiesta sopravvive ai riavvii.
 L’orario di scadenza resta fisso anche se la riserva è pronta in ritardo.
-La funzione è indipendente da **Scalda adesso**. Entrambe agiscono solo in dry run.
+La funzione è indipendente da **Scalda adesso**. Entrambe possono influire sulla presa durante la prova.
 
 I minuti indicano il tempo di riscaldamento fino alla disponibilità prevista.
 Il costo extra riguarda invece tutto il periodo da ora alla scadenza. È la
@@ -312,7 +313,7 @@ la mezzanotte. I giorni sono `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`.
 
 | Campo | Significato | Unità | Esempio |
 |---|---|---|---|
-| `mode` | `dry-run`: calcola senza comandare la presa (l’unico ammesso in questa fase) | | `dry-run` |
+| `mode` | lasciare `dry-run` anche per la prova temporanea | | `dry-run` |
 | `listen` | indirizzo dell’API, solo loopback | host:porta | `127.0.0.1:8765` |
 | `database` | database del servizio | percorso | `~/Library/Application Support/acquacalda/acquacalda.sqlite` |
 | `plug.host` | nome o indirizzo della presa nella rete locale | | `plug.local` |
@@ -355,7 +356,7 @@ Nei titoli del calendario maiuscole e minuscole non contano.
 bin/acquacalda import-logger ~/percorso/registratore.sqlite   # importa i campioni del vecchio registratore
 bin/acquacalda import-calendar eventi.json                    # importa gli eventi del calendario
 bin/acquacalda replay -from 2026-12-17 -to 2026-12-19         # rapporto del dry run su un periodo
-bin/acquacalda run                                            # servizio in dry run con l’API locale
+bin/acquacalda run                                            # servizio con API locale
 ```
 
 Ogni comando accetta `-config <file>`; senza, usa il file predefinito.
@@ -384,8 +385,8 @@ Ogni comando accetta `-config <file>`; senza, usa il file predefinito.
   quando le letture diventano vecchie o riprendono, aggiorna la stima corrente.
   Salva insieme ogni decisione valida e lo stato del serbatoio. Senza rinnovo,
   il riscaldamento simulato dura al massimo 5 minuti e si interrompe all’ultima
-  lettura prima di una lacuna. Funziona solo in `dry-run` e la presa rimane in
-  sola lettura. Si ferma con Ctrl-C o SIGTERM.
+  lettura prima di una lacuna. Durante la prova reale il servizio aggiorna la
+  decisione anche a ogni lettura della presa. Si ferma con Ctrl-C o SIGTERM.
 
 ### Con launchd
 
@@ -403,6 +404,52 @@ scaricarlo:
 ```sh
 launchctl bootout gui/$(id -u)/local.acquacalda
 ```
+
+### Prova di 15 giorni
+
+**La prova può accendere e spegnere la presa reale anche ad app chiusa.**
+La configurazione di base resta `dry-run`. Il servizio rifiuta la modalità
+permanente `live` nel file di configurazione. Prima di iniziare verifica
+che l’impianto possa essere alimentato automaticamente e che i quattro
+timer di accensione giornalieri corrispondano alla configurazione.
+Il servizio controlla le regole memorizzate, l’ora e lo scarto di fuso
+della presa. Non modifica i timer e non può garantirne l’esecuzione.
+
+Per autorizzare la prova usa il binario aggiornato sul Mac del servizio.
+Il comando registra una sola autorizzazione nel database locale. Riavvia
+quindi il servizio aggiornato. Con l’agente già installato i comandi sono
+
+```sh
+~/bin/acquacalda trial-start -confirm-15-days
+launchctl kickstart -k "gui/$(id -u)/local.acquacalda"
+```
+
+- **In attesa**. Il servizio mantiene la presa in sola lettura. Cerca due
+  campioni in riscaldamento seguiti da due a riposo, a presa accesa e
+  senza interruzioni. Verifica lo stacco riconosciuto dal modello e rilegge
+  i timer. Se manca uno stacco valido entro 24 ore, la richiesta scade.
+- **Prova live**. La prova dura 360 ore dall’avvio effettivo. Il menu mostra
+  la scadenza. Riavvii e sospensioni non la spostano. La temperatura rimane una
+  stima. Il modello usa la potenza misurata e le dispersioni. A presa spenta
+  può ignorare un prelievo. Usa **Ho fatto una doccia** per segnalarlo.
+  Anche il calendario e le prenotazioni possono cambiare le accensioni.
+- **Comandi esterni**. Un’accensione osservata vicino all’orario di un
+  timer segue il programma. Altrimenti vale come richiesta manuale.
+  Uno spegnimento esterno rilevato interrompe la prova. I timer della
+  presa rimangono indipendenti e possono riaccenderla.
+- **Sospesa**. Con letture scadute o interrotte, il servizio sospende
+  le decisioni automatiche fino a un nuovo stacco verificato. Prima di
+  uno spegnimento ricontrolla i timer. Dopo ogni comando rilegge il relè.
+  Se l’esito rimane incerto, interrompe il controllo e verifica il ripristino.
+- **Termina…**. Usa questo pulsante anche prima di fermare il servizio.
+  Alla scadenza o su richiesta il servizio controlla il relè e riaccende
+  la presa se l’aveva spenta. Controlla l’esito nel menu. Se il Mac si
+  ferma o perde la connessione, la presa può restare spenta fino a un
+  timer, alla ripresa del servizio o a un intervento manuale. Chiudere
+  l’app non termina la prova.
+
+Il rapporto storico e i risparmi restano simulazioni. Durante la prova
+i consumi effettivi si leggono dai valori reali della presa.
 
 ### API
 
@@ -435,7 +482,7 @@ in ascolto sulla porta. Mantieni l’API su loopback.
 
 | Metodo | Percorso | Contenuto |
 |---|---|---|
-| GET | `/v1/status` | modalità, ultimo campione della presa, decisione corrente in `evaluation.decision` (temperatura simulata, docce stimate e richieste, motivo, `stale`, `uncertain` e, se presente, `uncertainty`), impostazione `at_home` con `on` e l’eventuale data `through`, eventuale prenotazione in `extra`, kWh ed euro di oggi |
+| GET | `/v1/status` | modalità, ultimo campione della presa, decisione corrente in `evaluation.decision` (temperatura stimata, docce stimate e richieste, motivo, `stale`, `uncertain` e, se presente, `uncertainty`), impostazione `at_home` con `on` e l’eventuale data `through`, eventuale prenotazione in `extra`, kWh ed euro di oggi |
 | GET | `/v1/cycles?from&to` | cicli con inizio, fine, durata, kWh, euro, pausa prima, prelievo stimato |
 | GET | `/v1/series?from&to&step` | per ogni passo (`step` come `5m` o `1h`): potenza media, temperatura esterna, nuvole, pioggia, temperatura e presa del serbatoio ombra, soglia richiesta (`required_c`), docce richieste (`need`) e motivo (`need_reason`) |
 | GET | `/v1/daily?from&to` | `days` con una riga per giorno locale (`day`, mezzanotte RFC 3339), `real_kwh`, `real_eur`, `shadow_kwh`, `shadow_eur`, `baseline_kwh`, `saved_kwh`, `saved_eur`. Valori assenti a `null`. Il campo `approximate` segnala lacune nella simulazione. Condivide il limite di un calcolo alla volta con `report` |
@@ -449,15 +496,22 @@ in ascolto sulla porta. Mantieni l’API su loopback.
 | PUT | `/v1/shower-changes` | conferma con lo stesso corpo dell’anteprima o ripristina con `{"action":"restore","id":7}` usando l’identificativo della modifica |
 | POST | `/v1/extra-showers/preview` | anteprima senza scritture. Corpo con `count` (1 o 2) e `at` facoltativo, istante RFC 3339 entro le prossime 24 ore. Se omesso vale adesso |
 | PUT | `/v1/extra-showers` | stesso corpo dell’anteprima per confermare o sostituire. Con `{"count":0}` annulla anche se manca una decisione aggiornata |
+| POST | `/v1/trial/stop` | richiede la fine della prova. La risposta `{"stopping":true}` conferma la richiesta. Verificare poi lo stato del relè |
 | POST | `/v1/heat-now` | accensione a mano per `manual_override_minutes` (in dry run vale per il serbatoio ombra) |
+
+Durante la prova `GET /v1/status` include `trial.phase` (`waiting`, `active`,
+`returning`, `finished`), l’eventuale `note` e, dopo l’avvio, `started` ed
+`end`. La modalità è `live` nelle fasi `active` e `returning`. Verifica anche
+`plug.on` e `plug.power_w`. La decisione rappresenta la richiesta del
+programma e può differire dallo stato del relè. L’API non avvia prove.
 
 Per segnalare una doccia usa i valori di `evaluation.decision` in
 `GET /v1/status`. Copia l’ultimo stacco fisico `meter_cutoff` (RFC 3339)
 e passa `reported_liters` come `previous_liters`, con zero se assente.
 Se lo stacco o il totale sono cambiati, anche per un invio ripetuto,
 il servizio risponde con 409. Rileggi lo stato e verifica il totale prima
-di aggiungere un’altra doccia. Senza una stima e letture aggiornate in
-dry run il servizio risponde con 422.
+di aggiungere un’altra doccia. Senza una stima e letture aggiornate il
+servizio risponde con 422.
 
 Per **A casa** il campo facoltativo `through` è una data locale nel formato
 `AAAA-MM-GG`, da oggi in poi, ammessa solo con `on` attivo. La risposta conferma
@@ -504,7 +558,7 @@ di `to` (7 giorni per `report`). Un periodo dura al massimo 31 giorni.
 
 La funzione seguente passa l’intestazione a `curl` sullo standard input. Il
 token rimane fuori dagli argomenti del processo e dalla cronologia della shell.
-Gli ultimi due esempi modificano lo stato della simulazione.
+**Gli ultimi due esempi modificano il programma e durante la prova possono comandare la presa.**
 
 ```sh
 acquacalda_api() {
