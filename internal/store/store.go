@@ -80,6 +80,12 @@ CREATE TABLE IF NOT EXISTS estimate_state (
  last_cutoff INTEGER NOT NULL,
  uncertainty TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS shower_reports (
+ meter_cutoff INTEGER PRIMARY KEY,
+ liters INTEGER NOT NULL,
+ applied_liters INTEGER NOT NULL DEFAULT 0 CHECK(applied_liters BETWEEN 0 AND liters),
+ applied_wh REAL NOT NULL DEFAULT 0 CHECK(applied_wh >= 0)
+);
 CREATE TABLE IF NOT EXISTS errors (
 	ts INTEGER NOT NULL,
 	message TEXT NOT NULL
@@ -130,12 +136,15 @@ type Decision struct {
 // Estimate describes the running shadow immediately after a decision.
 // At, TankC and On are read from the corresponding decision row.
 type Estimate struct {
-	At          time.Time
-	TankC       float64
-	On          bool
-	MeterCutoff time.Time // last physical cutoff already accounted for
-	LastCutoff  time.Time // last simulated thermostat cutoff
-	Uncertainty string
+	At             time.Time
+	TankC          float64
+	On             bool
+	MeterCutoff    time.Time // last physical cutoff already accounted for
+	LastCutoff     time.Time // last simulated thermostat cutoff
+	Uncertainty    string
+	ReportedLiters int     // cumulative reports for this physical cutoff
+	AppliedLiters  int     // portion already included in TankC
+	AppliedWh      float64 // actual debit, bounded by the energy above inlet temperature
 }
 
 // Store is the service database. It is safe for concurrent use.
@@ -450,6 +459,22 @@ func (s *Store) Overrides(ctx context.Context, from, to time.Time) ([]Override, 
 	return out, nil
 }
 
+// ReportShower adds to the active interval only if the caller still sees its
+// latest total. Concurrent retries and requests for a closed interval cannot add twice.
+func (s *Store) ReportShower(ctx context.Context, cutoff time.Time, before, liters int) (bool, error) {
+	ts := cutoff.Unix()
+	res, err := s.db.ExecContext(ctx, `
+  INSERT INTO shower_reports(meter_cutoff,liters)
+  SELECT ?, ? WHERE (SELECT meter_cutoff FROM estimate_state ORDER BY ts DESC LIMIT 1) = ?
+  AND COALESCE((SELECT liters FROM shower_reports WHERE meter_cutoff = ?), 0) = ?
+  ON CONFLICT(meter_cutoff) DO UPDATE SET liters=excluded.liters`, ts, before+liters, ts, ts, before)
+	if err != nil {
+		return false, fmt.Errorf("store: report shower: %w", err)
+	}
+	n, err := res.RowsAffected()
+	return n == 1, err
+}
+
 // InsertDecision stores a decision; a decision in the same second replaces the earlier one.
 func (s *Store) InsertDecision(ctx context.Context, d Decision) error {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -473,6 +498,10 @@ func (s *Store) InsertDecision(ctx context.Context, d Decision) error {
    VALUES(?,?,?,?) ON CONFLICT(ts) DO UPDATE SET meter_cutoff=excluded.meter_cutoff,
    last_cutoff=excluded.last_cutoff,uncertainty=excluded.uncertainty`,
 			d.At.Unix(), state.MeterCutoff.Unix(), state.LastCutoff.Unix(), state.Uncertainty)
+		if err == nil && state.AppliedLiters > 0 {
+			// Leave any report that arrived during evaluation pending for the next pass.
+			_, err = tx.ExecContext(ctx, `UPDATE shower_reports SET applied_liters=?, applied_wh=? WHERE meter_cutoff=?`, state.AppliedLiters, state.AppliedWh, state.MeterCutoff.Unix())
+		}
 	} else {
 		_, err = tx.ExecContext(ctx, "DELETE FROM estimate_state WHERE ts=?", d.At.Unix())
 	}
@@ -487,8 +516,12 @@ func (s *Store) InsertDecision(ctx context.Context, d Decision) error {
 func (s *Store) LatestEstimate(ctx context.Context) (Estimate, error) {
 	var state Estimate
 	var ts, meter, cutoff int64
-	err := s.db.QueryRowContext(ctx, `SELECT e.ts,d.tank_c,d.desired_on,e.meter_cutoff,e.last_cutoff,e.uncertainty
-  FROM estimate_state e JOIN decisions d ON d.ts=e.ts ORDER BY e.ts DESC LIMIT 1`).Scan(&ts, &state.TankC, &state.On, &meter, &cutoff, &state.Uncertainty)
+	err := s.db.QueryRowContext(ctx, `SELECT e.ts,d.tank_c,d.desired_on,e.meter_cutoff,e.last_cutoff,e.uncertainty,
+  COALESCE(r.liters,0),COALESCE(r.applied_liters,0),COALESCE(r.applied_wh,0)
+  FROM estimate_state e JOIN decisions d ON d.ts=e.ts
+  LEFT JOIN shower_reports r ON r.meter_cutoff=e.meter_cutoff
+  ORDER BY e.ts DESC LIMIT 1`).Scan(&ts, &state.TankC, &state.On, &meter, &cutoff, &state.Uncertainty,
+		&state.ReportedLiters, &state.AppliedLiters, &state.AppliedWh)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Estimate{}, nil
 	}

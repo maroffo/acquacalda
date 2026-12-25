@@ -654,3 +654,59 @@ func TestAtHomeExpiryPersistsAndCanBeReplaced(t *testing.T) {
 		t.Fatalf("history changed: %v %v", ivs, err)
 	}
 }
+
+func TestCompletedShowerCheckpoint(t *testing.T) {
+	ctx := t.Context()
+	path := filepath.Join(t.TempDir(), "service.sqlite")
+	db, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	save := func(s Estimate) {
+		t.Helper()
+		if err := db.InsertDecision(ctx, Decision{At: s.At, TankC: &s.TankC, Estimate: &s}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add := func(before, liters int, want bool) {
+		t.Helper()
+		ok, err := db.ReportShower(ctx, at(1), before, liters)
+		if err != nil || ok != want {
+			t.Fatalf("report: %v %v", ok, err)
+		}
+	}
+	add(0, 40, false)
+	s := Estimate{At: at(2), MeterCutoff: at(1), LastCutoff: at(1), TankC: 70}
+	save(s)
+	add(0, 40, true)
+	add(0, 40, false)
+	add(0, 65, false)
+	// A decision already in flight must not overwrite an incoming report.
+	save(s)
+	s, err = db.LatestEstimate(ctx)
+	if err != nil || s.ReportedLiters != 40 || s.AppliedLiters != 0 {
+		t.Fatal("missing pending shower", err)
+	}
+	s.AppliedLiters, s.AppliedWh = 40, 980
+	s.TankC = 58
+	save(s)
+	add(40, 85, true)
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err = db.LatestEstimate(ctx)
+	if err != nil || s.ReportedLiters != 125 || s.AppliedLiters != 40 || s.AppliedWh != 980 || s.TankC != 58 {
+		t.Fatal("missing correction across restart", err)
+	}
+	save(Estimate{At: at(3), MeterCutoff: at(3), LastCutoff: at(1), TankC: 61})
+	add(125, 40, false)
+	s, err = db.LatestEstimate(ctx)
+	if err != nil || s.ReportedLiters != 0 || s.AppliedWh != 0 {
+		t.Fatal("report crossed cutoff", err)
+	}
+}

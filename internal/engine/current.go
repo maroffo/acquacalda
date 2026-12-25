@@ -90,12 +90,29 @@ func Current(ctx context.Context, d Deps, from, now time.Time, prior store.Estim
 		}
 		advance(&state, p.Tank, c.End, until)
 		wh := draws[i] + gaps[state.MeterCutoff.Unix()]
-		state.TankC = p.Tank.Draw(state.TankC, wh, inlet(c.End))
+		// Replace the provisional debit with the estimate from this closed
+		// interval, keeping the heat actually simulated during recovery.
+		if wh >= state.AppliedWh {
+			state.TankC = p.Tank.Draw(state.TankC, wh-state.AppliedWh, inlet(c.End))
+		} else {
+			state.TankC = min(p.Tank.CutoffC, state.TankC+(state.AppliedWh-wh)/p.Tank.CapacityWhPerK())
+		}
+		state.ReportedLiters, state.AppliedLiters, state.AppliedWh = 0, 0, 0
 		state.MeterCutoff = c.End
 	}
 	advance(&state, p.Tank, now, until)
+	// Process cutoffs first. If one closed before a report was applied,
+	// the physical estimate already covers the entire interval.
+	if liters := state.ReportedLiters - state.AppliedLiters; liters > 0 {
+		wh := p.Tank.ShowerWh(inlet(now)) * float64(liters) / p.Tank.ShowerLiters
+		before := state.TankC
+		state.TankC = p.Tank.Draw(before, wh, inlet(now))
+		state.AppliedWh += (before - state.TankC) * p.Tank.CapacityWhPerK()
+		state.AppliedLiters = state.ReportedLiters
+	}
 	rep := shadow.Report{FinalC: state.TankC, FinalOn: state.On && !now.After(until), LastCutoff: state.LastCutoff}
 	dec := decide(p, rep, now, now, stale, inlet, manual, sched)
+	dec.MeterCutoff, dec.ReportedLiters = state.MeterCutoff, state.AppliedLiters
 	dec.ExtraBoundary = sched.NextBoundary(now)
 	dec.Uncertainty = uncertainty(a, state.MeterCutoff)
 	dec.Uncertain = dec.Uncertainty != ""
