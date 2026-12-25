@@ -137,6 +137,8 @@ e mostra solo le docce richieste finché la stima non torna attendibile.
   ordinario riprende alla mezzanotte locale successiva anche se l’app è chiusa.
   Spegni l’interruttore per terminare prima, oppure scegli **Mantieni A casa
   senza scadenza** per togliere il limite. Il menu legge lo stato dal servizio.
+- **Ho fatto una doccia** registra il consumo appena avvenuto e aggiorna la
+  riserva stimata. Scegli la quantità di acqua miscelata usata per la doccia.
 - **Gestisci docce** mostra le fasce di oggi e domani. Puoi posticipare o
   annullare una doccia programmata, ripristinarla oppure chiedere docce extra.
 - **Previsioni · 24 ore** mostra temperatura, riserva, accensioni e spesa
@@ -181,6 +183,26 @@ prime ore lasciando invariato il totale della giornata.
 
 Il confronto è in sola lettura. Per applicare la modifica alla simulazione,
 riapri il menu e conferma. **Torna al programma** mostra la previsione aggiornata.
+
+### Ho fatto una doccia
+
+Dal menu scegli **Ho fatto una doccia** e premi **Veloce** (40 L),
+**Normale** (65 L) o **Lunga** (85 L). Il pulsante invia subito la segnalazione.
+Controlla l’orario dell’ultimo stacco del termostato. Se la doccia risale
+a prima dello stacco, il servizio ne ha già tenuto conto. Se ci sono state
+più docce dopo lo stacco, segnalale una alla volta. Il menu mostra il totale
+già segnalato.
+
+Il servizio sottrae subito dalla stima il calore corrispondente ai litri
+scelti. Il recupero simulato segue il programma e può attendere se la
+riserva è sufficiente. Le prenotazioni restano invariate. Per preparare
+acqua in più per una doccia futura usa **Gestisci docce**.
+
+La stima resta provvisoria fino al prossimo stacco del termostato. A quel
+punto il servizio sostituisce il consumo segnalato con quello ricostruito
+dalle letture della presa, conservando il riscaldamento già simulato.
+Lo storico continua a usare le sole letture. Se il ciclo è in corso puoi
+segnalare la doccia anche quando il menu indica una riserva incerta.
 
 ### Docce programmate
 
@@ -421,12 +443,21 @@ in ascolto sulla porta. Mantieni l’API su loopback.
 | PUT | `/v1/calendar` | `{"from","to","events":[{"title","start","end"}]}`: sostituisce gli eventi salvati nel periodo (al massimo 31 giorni) |
 | PUT | `/v1/settings/at-home` | `{"on":true,"through":"2030-01-15"}` fino alla data inclusa, `{"on":true}` senza scadenza o `{"on":false}` per disattivare |
 | GET | `/v1/forecast` | previsione delle prossime 24 ore sul programma confermato, senza scritture |
+| PUT | `/v1/completed-showers` | registra una doccia appena fatta con `meter_cutoff`, `previous_liters` e `liters` (40, 65 o 85). Restituisce il nuovo totale `reported_liters` |
 | GET | `/v1/showers` | fasce ordinarie di oggi e domani in `windows` e modifiche attive in `changes` |
 | POST | `/v1/shower-changes/preview` | anteprima di un annullamento o spostamento senza scritture |
 | PUT | `/v1/shower-changes` | conferma con lo stesso corpo dell’anteprima o ripristina con `{"action":"restore","id":7}` usando l’identificativo della modifica |
 | POST | `/v1/extra-showers/preview` | anteprima senza scritture. Corpo con `count` (1 o 2) e `at` facoltativo, istante RFC 3339 entro le prossime 24 ore. Se omesso vale adesso |
 | PUT | `/v1/extra-showers` | stesso corpo dell’anteprima per confermare o sostituire. Con `{"count":0}` annulla anche se manca una decisione aggiornata |
 | POST | `/v1/heat-now` | accensione a mano per `manual_override_minutes` (in dry run vale per il serbatoio ombra) |
+
+Per segnalare una doccia usa i valori di `evaluation.decision` in
+`GET /v1/status`. Copia l’ultimo stacco fisico `meter_cutoff` (RFC 3339)
+e passa `reported_liters` come `previous_liters`, con zero se assente.
+Se lo stacco o il totale sono cambiati, anche per un invio ripetuto,
+il servizio risponde con 409. Rileggi lo stato e verifica il totale prima
+di aggiungere un’altra doccia. Senza una stima e letture aggiornate in
+dry run il servizio risponde con 422.
 
 Per **A casa** il campo facoltativo `through` è una data locale nel formato
 `AAAA-MM-GG`, da oggi in poi, ammessa solo con `on` attivo. La risposta conferma
